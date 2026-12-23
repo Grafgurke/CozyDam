@@ -23191,8 +23191,8 @@ MonoBehaviour:
   settingsMenu: {fileID: 766727325}
   CameraNavigation: {fileID: 1790061673}
   menuScene: 1
-  loseScreen: {fileID: 0}
-  loseText: {fileID: 0}
+  endScreen: {fileID: 0}
+  endText: {fileID: 0}
 --- !u!114 &1121871446
 MonoBehaviour:
   m_ObjectHideFlags: 0

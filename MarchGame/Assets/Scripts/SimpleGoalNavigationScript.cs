@@ -4,172 +4,203 @@ using UnityEngine.AI;
 
 public class SimpleGoalNavigationScript : MonoBehaviour
 {
-    public GameObject targetGO;
-    public Vector3 targetTransform;
+    private const int roadArea = 1 << 0;
+    private const int grassArea = 1 << 4;
+    private const float arriveDistance = 0.1f;
+    private const float progressCheckInterval = 0.5f;
+    private const int maxFailedChecks = 4;
+
     private NavMeshAgent agent;
     private Animator animator;
     [SerializeField] private GameObject unit;
 
-    private Vector3 lastPosition;
     public bool isMovingRight = true;
-    
-    // Variables for stuck detection
-    private float stuckCheckTimer = 0f;
-    private float stuckCheckInterval = 0.6f; 
-    private float minMovementThreshold = 0.05f; // Minimum movement required
-    private float unstuckRadius = 2f; 
-    private Vector3 positionAtLastCheck;
     public float normalSpeed = 5f;
     public float slowSpeed = 3f;
     public bool inMenu = false;
 
-    void Start()
+    private Vector3 destination;
+    private float stopDistance;
+    private float targetSpeed;
+
+    // Progress check, so a blocked unit never keeps walking on the spot
+    private float progressTimer;
+    private int failedChecks;
+    private Vector3 lastCheckedPosition;
+
+    public bool IsMoving { get; private set; }
+
+    void Awake()
     {
         animator = GetComponentInChildren<Animator>();
         agent = GetComponent<NavMeshAgent>();
-        lastPosition = transform.position;
-        positionAtLastCheck = transform.position;
+        // Units walk through each other: pushing each other aside made groups stutter
+        agent.obstacleAvoidanceType = ObstacleAvoidanceType.NoObstacleAvoidance;
+        agent.acceleration = 30f;
+        targetSpeed = slowSpeed;
+    }
+
+    void Start()
+    {
         if(inMenu)
         {
             StartCoroutine(menuRoam());
         }
     }
 
-    void FixedUpdate()
+    void Update()
     {
-        AdjustSpeedBasedOnNavMeshArea();
-
-        // Check if the agent has reached its destination
-        if (agent.remainingDistance <= agent.stoppingDistance)
+        if(Time.deltaTime == 0f)
         {
-            if (!agent.pathPending)
-            {
-                animator.SetBool("walking", false);
-            }
+            return;
         }
-        
-        // Check for stuck agents
-        CheckIfStuck();
+        if(!agent.isOnNavMesh)
+        {
+            // Happens while the NavMesh is rebuilt or when the ground below was flooded
+            if(NavMesh.SamplePosition(transform.position, out NavMeshHit ground, 3f, NavMesh.AllAreas))
+            {
+                agent.Warp(ground.position);
+            }
+            return;
+        }
+        AdjustSpeedBasedOnNavMeshArea();
+        if(!IsMoving || agent.pathPending)
+        {
+            return;
+        }
 
-        // Check movement direction
-        CheckMovementDirection();
+        if(agent.hasPath && agent.remainingDistance <= Mathf.Max(arriveDistance, stopDistance))
+        {
+            Stop();
+            return;
+        }
+        if(!agent.hasPath && FlatDistance(transform.position, destination) <= Mathf.Max(0.3f, stopDistance))
+        {
+            Stop();
+            return;
+        }
+        CheckProgress();
+        if(IsMoving && Mathf.Abs(agent.velocity.x) > 0.3f)
+        {
+            SetFacing(agent.velocity.x > 0);
+        }
     }
+
     void AdjustSpeedBasedOnNavMeshArea()
     {
-        NavMeshHit hit;
-        if (NavMesh.SamplePosition(transform.position, out hit, 1f, NavMesh.AllAreas))
+        if(NavMesh.SamplePosition(transform.position, out NavMeshHit hit, 1f, NavMesh.AllAreas))
         {
-            int areaMask = hit.mask; 
-            
-            if (areaMask == (1 << 0)) 
+            if(hit.mask == roadArea)
             {
-                agent.speed = normalSpeed;
+                targetSpeed = normalSpeed;
             }
-            else if (areaMask == (1 << 4)) 
+            else if(hit.mask == grassArea)
             {
-                agent.speed = slowSpeed;
+                targetSpeed = slowSpeed;
             }
         }
+        // Blend, so crossing the edge of a road does not jerk
+        agent.speed = Mathf.MoveTowards(agent.speed, targetSpeed, 8f * Time.deltaTime);
     }
 
-    void CheckIfStuck()
+    void CheckProgress()
     {
-        if (!agent.pathPending && agent.remainingDistance > agent.stoppingDistance)
+        progressTimer += Time.deltaTime;
+        if(progressTimer < progressCheckInterval)
         {
-            stuckCheckTimer += Time.fixedDeltaTime;
-            
-            // Check if it's time to see if we're stuck
-            if (stuckCheckTimer >= stuckCheckInterval)
-            {
-                // Calculate how far we've moved since last check
-                float distanceMoved = Vector3.Distance(transform.position, positionAtLastCheck);
-                
-                // If we haven't moved enough, we might be stuck
-                if (distanceMoved < minMovementThreshold)
-                {
-                    Debug.Log("Unit is stuck! Finding alternate path...");
-                    FindAlternatePath();
-                }
-                
-                // Reset for next check
-                positionAtLastCheck = transform.position;
-                stuckCheckTimer = 0f;
-            }
+            return;
         }
-    }
-    
-    void FindAlternatePath()
-    {
-        Vector2 randomCirclePoint = Random.insideUnitCircle * unstuckRadius;
-        Vector3 randomPoint = new Vector3(
-            transform.position.x + randomCirclePoint.x,
-            transform.position.y + randomCirclePoint.y,
-            0f
-        );
-        
-        // Set the new target
-        SetTargetTransform(randomPoint);
-    }
-    
-
-    void CheckMovementDirection()
-    {
-        Vector3 currentPosition = transform.position;
-
-        Vector3 movementDirection = currentPosition - lastPosition;
-
-        if (movementDirection.magnitude > 0.01f)
+        progressTimer = 0f;
+        bool moved = FlatDistance(transform.position, lastCheckedPosition) > 0.1f;
+        lastCheckedPosition = transform.position;
+        if(moved)
         {
-            // Determine if moving more horizontally or vertically
-            bool movingMoreHorizontally = Mathf.Abs(movementDirection.x) > Mathf.Abs(movementDirection.y);
-
-            if (movingMoreHorizontally)
-            {
-                // Horizontal movement
-                bool newIsMovingRight = movementDirection.x > 0;
-                if (newIsMovingRight != isMovingRight)
-                {
-                    // Flip the unit
-                    isMovingRight = newIsMovingRight;
-                    RotateUnit();
-                }
-            }
-            else
-            {
-                bool newIsMovingRight = movementDirection.y > 0;
-                if (newIsMovingRight != isMovingRight)
-                {
-                    // Flip the unit
-                    isMovingRight = newIsMovingRight;
-                    RotateUnit();
-                }
-            }
+            failedChecks = 0;
+            return;
         }
-
-        lastPosition = currentPosition;
+        failedChecks++;
+        if(failedChecks >= maxFailedChecks)
+        {
+            Stop();
+            return;
+        }
+        // The path gets lost when the NavMesh is rebuilt, so ask for a new one
+        agent.SetDestination(destination);
     }
 
-    public void RotateUnit()
+    private void StartMoving(Vector3 target, float stopAt)
     {
-        unit.transform.rotation = Quaternion.Euler(0f, isMovingRight ? 0f : 180f, 0f);
-    }
-
-    public void SetTargetGO(GameObject newTarget)
-    {
+        destination = target;
+        stopDistance = stopAt;
+        progressTimer = 0f;
+        failedChecks = 0;
+        lastCheckedPosition = transform.position;
+        IsMoving = true;
         animator.SetBool("walking", true);
-        
-        targetGO = newTarget;
-        Vector3 targetPosition = targetGO.transform.position;
-        targetPosition.z = 0;
-        agent.SetDestination(targetPosition);
     }
 
-    public void SetTargetTransform(Vector3 newTarget)
+    // Walks as close as possible to the target
+    public void MoveTo(Vector3 target)
     {
-        animator.SetBool("walking", true);
-        newTarget.z = 0;
-        targetTransform = newTarget;
-        agent.SetDestination(targetTransform);
+        target.z = 0;
+        StartMoving(target, 0f);
+        if(agent.isOnNavMesh)
+        {
+            agent.SetDestination(target);
+        }
+    }
+
+    // Walks to the target only if the unit can get within reach of it
+    public bool TryMoveWithinReach(Vector3 target, float reach, float stopAt = 0f)
+    {
+        target.z = 0;
+        if(!agent.isOnNavMesh || !NavMesh.SamplePosition(target, out NavMeshHit hit, reach, NavMesh.AllAreas))
+        {
+            return false;
+        }
+        NavMeshPath path = new NavMeshPath();
+        if(!agent.CalculatePath(hit.position, path) || path.corners.Length == 0)
+        {
+            return false;
+        }
+        Vector3 end = path.corners[path.corners.Length - 1];
+        if(FlatDistance(end, target) > reach)
+        {
+            return false;
+        }
+        StartMoving(end, stopAt);
+        agent.SetPath(path);
+        return true;
+    }
+
+    public void Stop()
+    {
+        IsMoving = false;
+        animator.SetBool("walking", false);
+        if(agent.isOnNavMesh)
+        {
+            agent.ResetPath();
+        }
+    }
+
+    public void SetFacing(bool right)
+    {
+        isMovingRight = right;
+        unit.transform.rotation = Quaternion.Euler(0f, right ? 0f : 180f, 0f);
+    }
+
+    public void FaceTowards(Vector3 target)
+    {
+        float difference = target.x - transform.position.x;
+        if(Mathf.Abs(difference) > 0.2f)
+        {
+            SetFacing(difference > 0);
+        }
+    }
+
+    public static float FlatDistance(Vector3 a, Vector3 b)
+    {
+        return Vector2.Distance(a, b);
     }
 
     IEnumerator menuRoam()
@@ -179,15 +210,9 @@ public class SimpleGoalNavigationScript : MonoBehaviour
 
         while (true)
         {
-            float randomX = Random.Range(minX, maxX);
-            float randomY = Random.Range(minY, maxY);
-            
-            Vector3 randomPoint = new Vector3(randomX, randomY, 0f);
-            
-            SetTargetTransform(randomPoint);
+            MoveTo(new Vector3(Random.Range(minX, maxX), Random.Range(minY, maxY), 0f));
 
             yield return new WaitForSeconds(10);
         }
     }
-
 }

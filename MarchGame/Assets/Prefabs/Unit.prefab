@@ -83,8 +83,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: ff21887c1db6e6a418480900a35d3f82, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  targetGO: {fileID: 0}
-  targetTransform: {x: 0, y: 0, z: 0}
   unit: {fileID: 2927240566472115300}
   isMovingRight: 1
   normalSpeed: 5

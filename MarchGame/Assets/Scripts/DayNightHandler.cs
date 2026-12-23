@@ -9,6 +9,9 @@ public class DayNightHandler : MonoBehaviour
 {
     [SerializeField] private float dayDuration = 60f;
     [SerializeField] private float nightDuration = 30f;
+    [SerializeField] private float floodSpeedUp = 0.75f; // Flood interval is multiplied by this every day
+    private const float minFloodInterval = 0.1f;
+    private UIManager uiManager;
     [SerializeField] private Light2D sun;
     [SerializeField] private Light2D moon;
     [SerializeField] private TMPro.TextMeshProUGUI timeText;
@@ -47,7 +50,9 @@ public class DayNightHandler : MonoBehaviour
 
     void Start()
     {
+        uiManager = GetComponent<UIManager>();
         marchGameVariables.refreshables.Clear();
+        marchGameVariables.plantedTrees.Clear();
         maxSunIntensity = sun.intensity;
         maxMoonIntensity = moon.intensity;
         SpawnRandomInsects(true);
@@ -126,9 +131,9 @@ public class DayNightHandler : MonoBehaviour
                 
                 if (!isDay)
                 {
+                    waterHandler.StopFlood();
                     showNewDay();
                     isNight = false;
-                    waterHandler.StopFlood();
                     isNewDay = true; 
                     Debug.Log("New day flag set");
                     SwitchBackGroundMusic();
@@ -156,10 +161,7 @@ public class DayNightHandler : MonoBehaviour
     }
     void showNewDay()
     {
-        if(waterHandler.floodInterval > 0.31f)
-        {
-            waterHandler.floodInterval -= 0.3f;
-        }
+        waterHandler.floodInterval = Mathf.Max(minFloodInterval, waterHandler.floodInterval * floodSpeedUp);
         marchGameVariables.dayCount++;
         newDayText.GetComponent<TMPro.TextMeshProUGUI>().text = "Day " + marchGameVariables.dayCount;
         newDayPanel.SetActive(true);
@@ -227,6 +229,11 @@ public class DayNightHandler : MonoBehaviour
 
         foreach (Durability durability in keys)
         {
+            if (durability == null)
+            {
+                marchGameVariables.refreshables.Remove(durability);
+                continue;
+            }
             float random = Random.Range(0f, 1f);
             if (random <= marchGameVariables.refreshables[durability])
             {
@@ -238,12 +245,21 @@ public class DayNightHandler : MonoBehaviour
         List<GameObject> keys2 = new List<GameObject>(marchGameVariables.plantedTrees.Keys);
         foreach(GameObject tree in keys2)
         {
+            if(tree == null)
+            {
+                marchGameVariables.plantedTrees.Remove(tree);
+                continue;
+            }
             float randomGrowChance = Random.Range(0f, .6f);
             if(randomGrowChance <= marchGameVariables.plantedTrees[tree])
             {
                 tree.GetComponent<Durability>().Grow();
                 marchGameVariables.plantedTrees.Remove(tree);
             }
+        }
+        if(!uiManager.menuScene)
+        {
+            waterHandler.GetComponent<TilemapPlacer>().RegrowTrees(uiManager.SavedTiles);
         }
     }
 
@@ -295,7 +311,7 @@ public class DayNightHandler : MonoBehaviour
         // Fade Out
         while (audioSource.volume > 0)
         {
-            audioSource.volume -= startVolume * Time.unscaledTime / fadeDuration;
+            audioSource.volume -= startVolume * Time.unscaledDeltaTime / fadeDuration;
             yield return null;
         }
 
@@ -306,7 +322,7 @@ public class DayNightHandler : MonoBehaviour
         // Fade In
         while (audioSource.volume < startVolume)
         {
-            audioSource.volume += startVolume * Time.unscaledTime / fadeDuration;
+            audioSource.volume += startVolume * Time.unscaledDeltaTime / fadeDuration;
             yield return null;
         }
 

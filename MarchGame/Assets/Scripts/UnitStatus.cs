@@ -17,12 +17,15 @@ public class UnitStatus : MonoBehaviour
     public SimpleGoalNavigationScript simpleGoalNavigationScript;
     public GameObject unit;
     public GameObject workSlot;
+    // Changes with every new order, so walks started by an older order know to stop
+    [System.NonSerialized] public int orderId;
     public List <Renderer> renderers;
     private MaterialPropertyBlock propBlock;
     public SortingGroup sortingGroup;
     public GameObject lamp;
     private static readonly int OutlineToggle = Shader.PropertyToID("_SwitchOutlineBool"); // Replace with your property name
     private DayNightHandler dayNightHandler;
+    private TMPro.TextMeshPro alert;
 
     void Awake()
     {
@@ -43,7 +46,11 @@ public class UnitStatus : MonoBehaviour
     {
         if((currentState == CurrentState.WoodCutting || currentState== CurrentState.Farming || currentState== CurrentState.Building)  && workSlot == null)
         {
-            SetState(CurrentState.Idle);
+            // The work was destroyed, for example by the flood, so look for more of the same
+            WorkAssignScript.WorkType type = currentState == CurrentState.WoodCutting ? WorkAssignScript.WorkType.Wood
+                : currentState == CurrentState.Farming ? WorkAssignScript.WorkType.Farm
+                : WorkAssignScript.WorkType.Build;
+            WorkAssignScript.SendToWork(this, type);
         }
     }
 
@@ -59,17 +66,41 @@ public class UnitStatus : MonoBehaviour
                 animator.SetBool("building", false);
                 break;
             case CurrentState.WoodCutting:
-                unit.transform.rotation = Quaternion.Euler(0, 0, 0);
+                simpleGoalNavigationScript.SetFacing(true);
                 animator.SetBool("woodCutting", true);
                 break;
             case CurrentState.Farming:
-                unit.transform.rotation = Quaternion.Euler(0, 0, 0);
+                simpleGoalNavigationScript.SetFacing(true);
                 animator.SetBool("farming", true);
                 break;
             case CurrentState.Building:
                 animator.SetBool("building", true);
                 break;
         }
+    }
+    // needsAttention: the unit stopped without being told to, so point it out to the player
+    public void ClearWork(bool needsAttention = false)
+    {
+        orderId++;
+        workSlot = null;
+        currentWorkAssign = null;
+        SetState(CurrentState.Idle);
+        ShowAlert(needsAttention);
+    }
+    public void ShowAlert(bool show)
+    {
+        if(alert == null)
+        {
+            if(!show)
+            {
+                return;
+            }
+            alert = ResourcePopup.CreateText("Alert", transform, dayNightHandler.marchGameVariables.popupFont, 14f);
+            alert.text = "!";
+            alert.color = new Color(1f, 0.8f, 0.2f);
+            alert.transform.localPosition = new Vector3(0f, 2.4f, 0f);
+        }
+        alert.gameObject.SetActive(show);
     }
     public void SetWorkAssign(WorkAssignScript newWorkAssign)
     {

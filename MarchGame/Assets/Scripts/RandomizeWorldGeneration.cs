@@ -150,6 +150,7 @@ public class RandomizeWorldGeneration : MonoBehaviour
         workAssignScriptTree.activeWalkToPoints.Clear();
         workAssignScriptTree.WalkToPoints.Clear();
         
+        HashSet<Vector3Int> usedCells = new HashSet<Vector3Int>();
         for (int i = 0; i < TreeAmount; i++)
         {
             Vector3Int treeCellPosition = new Vector3Int(
@@ -157,6 +158,10 @@ public class RandomizeWorldGeneration : MonoBehaviour
                 Random.Range(borderMinY+2, borderMaxY-2),
                 0
             );
+            if (!usedCells.Add(treeCellPosition))
+            {
+                continue; // Trees stacked on one tile block each other
+            }
 
             Vector3 treeWorldPosition = GroundTilemap.CellToWorld(treeCellPosition);
 

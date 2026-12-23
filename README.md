@@ -22,9 +22,13 @@ The game features the idea of a classic RTS. You can select your units and give 
 - Chopping down trees
 - Farming
 - building houses and dams
-- as well as build roads and replant trees to create your own world
+- as well as build roads and replant trees (3 wheat each) to create your own world
 
-Below are some gifs of the various activitys. The game is lost once the water covers 60% of the available land. The environment is generated random each time for a fresh look every time.
+Below are some gifs of the various activitys. The flood returns stronger every night. The game ends when all land is flooded or your dams leave the water nowhere left to go. Your score is the number of land tiles you saved, and your best result is kept as the highscore.
+
+**Controls:** drag with the left mouse button to select beavers and right-click to give them an order. In build mode, left-click places and right-click cancels. Move the camera with WASD, the arrow keys or the middle mouse button, and zoom with the mouse wheel. 1, 2 and 3 change the game speed, Space pauses and Escape opens the menu.
+
+The environment is generated random each time for a fresh look every time.
 
 ### Chopping Trees
 <p align="center">

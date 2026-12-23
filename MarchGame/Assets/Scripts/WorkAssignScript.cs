@@ -1,7 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.AI;
 
 public class WorkAssignScript : MonoBehaviour
 {
@@ -11,13 +10,29 @@ public class WorkAssignScript : MonoBehaviour
         Farm,
         Build
     }
+    // How close a unit has to get, so work that is partly blocked can still be done
+    private const float treeReach = 2.5f;
+    private const float buildReach = 2f;
+    private const float damStopDistance = 1.5f; // Keep off the tile the dam is built on
+    private const int maxAttempts = 3;
     public BoxCollider2D boxCollider2DFarm;
     [SerializeField] public WorkType workType;
     public List<GameObject> WalkToPoints = new List<GameObject>();
     [SerializeField] 
     public List<GameObject> activeWalkToPoints = new List<GameObject>();
-    private UnitStatus unitStatus;
+    // Farming and building coroutines, per unit doing the work
+    private readonly Dictionary<UnitStatus, Coroutine> activeWorkers = new Dictionary<UnitStatus, Coroutine>();
+    // The forest, every farm and every unfinished building, so units can move on to the next one
+    private static readonly List<WorkAssignScript> sites = new List<WorkAssignScript>();
 
+    void OnEnable()
+    {
+        sites.Add(this);
+    }
+    void OnDisable()
+    {
+        sites.Remove(this);
+    }
 
     void Start()
     {
@@ -58,8 +73,9 @@ public class WorkAssignScript : MonoBehaviour
 
     public void OnAssignWork(GameObject unit, GameObject workslot)
     {
-        unitStatus = unit.GetComponent<UnitStatus>();
+        UnitStatus unitStatus = unit.GetComponent<UnitStatus>();
         Debug.Log("Work assigned to " + unit.name);
+        StopWorker(unitStatus);
         switch (workType)
         {
             case WorkType.Wood:
@@ -67,203 +83,179 @@ public class WorkAssignScript : MonoBehaviour
                 durability.StartWoodCutting(unit, workslot, this, unitStatus);
                 break;
             case WorkType.Farm:
-                StartCoroutine(Farming(unit, workslot));
+                activeWorkers[unitStatus] = StartCoroutine(Working(unitStatus, workslot, Durability.ResourceType.Food));
                 break;
             case WorkType.Build:
-                StartCoroutine(Building(unit, workslot));
+                activeWorkers[unitStatus] = StartCoroutine(Working(unitStatus, workslot, Durability.ResourceType.Building));
                 break;
         }
     }
+    private void StopWorker(UnitStatus unitStatus)
+    {
+        if(activeWorkers.TryGetValue(unitStatus, out Coroutine work))
+        {
+            if(work != null)
+            {
+                StopCoroutine(work);
+            }
+            activeWorkers.Remove(unitStatus);
+        }
+    }
+    // Called when a unit is sent somewhere else
     public void UnAssignWork(UnitStatus unitStatus)
     {
-        if(unitStatus.workSlot != null)
+        StopWorker(unitStatus);
+        Durability durability = unitStatus.workSlot != null ? unitStatus.workSlot.GetComponent<Durability>() : null;
+        if(durability != null)
         {
-            unitStatus.workSlot.GetComponent<Durability>().UnAssignWork(unitStatus);
+            durability.UnAssignWork(unitStatus);
         }
         else
         {
-            Debug.Log("Workslot is null");
-            unitStatus.currentState = UnitStatus.CurrentState.Idle;
+            unitStatus.ClearWork();
         }
     }
-    public void UnAssignWork()
+    // Called when a building is finished: its workers move on to the next one
+    public void ReleaseWorkers()
     {
-        Debug.Log("Work unassigned");
-        // StopAllCoroutines();
-        unitStatus.workSlot.GetComponent<Durability>().UnAssignWork(unitStatus);
-        unitStatus.SetState(UnitStatus.CurrentState.Idle);
-        if(unitStatus.workSlot != null)
+        foreach(UnitStatus worker in new List<UnitStatus>(activeWorkers.Keys))
         {
-            activeWalkToPoints.Add(unitStatus.workSlot);
+            StopWorker(worker);
+            SendToWork(worker, workType);
         }
-        unitStatus.workSlot = null;
-        unitStatus.currentWorkAssign = null;
     }
-    public void OnAssignRandomWork(GameObject unit, UnitStatus.CurrentState state)
+    // Sends a unit to the preferred slot. If that is taken or can't be reached it gets another one:
+    // a random tree, or the nearest farm or building
+    public static void SendToWork(UnitStatus unitStatus, WorkType type, GameObject preferred = null)
     {
-        StartCoroutine(AssignRandomWorkSlot(unit, state));
+        unitStatus.StartCoroutine(FindWork(unitStatus, type, preferred));
     }
-    public IEnumerator AssignRandomWorkSlot(GameObject unit, UnitStatus.CurrentState state)
+    private static List<GameObject> FreeSlots(WorkType type)
     {
-        unitStatus = unit.GetComponent<UnitStatus>();
-        Vector3 unitPosition = unit.transform.position;
-        unitPosition.z = 0;
-        SimpleGoalNavigationScript simpleGoalNavigationScript = unit.GetComponent<SimpleGoalNavigationScript>();
-        if(activeWalkToPoints.Count == 0)
+        List<GameObject> slots = new List<GameObject>();
+        foreach(WorkAssignScript site in sites)
         {
-            unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
-            yield break;
-        }
-        GameObject randomWorkslot = activeWalkToPoints[Random.Range(0, activeWalkToPoints.Count)];
-        unitStatus.workSlot = randomWorkslot;
-        activeWalkToPoints.Remove(randomWorkslot);
-        simpleGoalNavigationScript.SetTargetGO(randomWorkslot);
-        if(randomWorkslot == null)
-        {
-            unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
-            yield break;
-        }
-        while (Vector3.Distance(unitPosition, randomWorkslot.transform.position) > 0.1f && randomWorkslot != null)
-        {
-            if(randomWorkslot == null)
+            if(site.workType == type)
             {
-                unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
-                yield break;
+                site.activeWalkToPoints.RemoveAll(slot => slot == null);
+                slots.AddRange(site.activeWalkToPoints);
             }
-            unitPosition = unit.transform.position;
-            unitPosition.z = 0;
-            yield return null;
         }
-        if(randomWorkslot == null)
-        {
-            unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
-            yield break;
-        }
-        unit.GetComponent<UnitStatus>().SetState(state);
-
-        OnAssignWork(unit, randomWorkslot);
+        return slots;
     }
-    public IEnumerator AssignSetWorkslot(GameObject unit, UnitStatus.CurrentState state, GameObject workslot)
+    private static UnitStatus.CurrentState StateFor(WorkType type)
     {
-        unitStatus = unit.GetComponent<UnitStatus>();
-        Vector3 unitPosition = unit.transform.position;
-        unitPosition.z = 0;
-        SimpleGoalNavigationScript simpleGoalNavigationScript = unit.GetComponent<SimpleGoalNavigationScript>();
-        if(activeWalkToPoints.Count == 0)
+        switch (type)
         {
-            unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
-            yield break;
+            case WorkType.Farm:
+                return UnitStatus.CurrentState.Farming;
+            case WorkType.Build:
+                return UnitStatus.CurrentState.Building;
+            default:
+                return UnitStatus.CurrentState.WoodCutting;
         }
-        unitStatus.workSlot = workslot;
-        activeWalkToPoints.Remove(workslot);
-        simpleGoalNavigationScript.SetTargetGO(workslot);
-        if(workslot == null)
+    }
+
+    private static IEnumerator FindWork(UnitStatus unitStatus, WorkType type, GameObject preferred)
+    {
+        GameObject unit = unitStatus.gameObject;
+        SimpleGoalNavigationScript navigation = unit.GetComponent<SimpleGoalNavigationScript>();
+        int order = ++unitStatus.orderId;
+        unitStatus.workSlot = null;
+        unitStatus.SetState(UnitStatus.CurrentState.Idle);
+        unitStatus.ShowAlert(false);
+
+        // A group spreads out around the clicked spot, a unit that is done looks around itself
+        Vector3 searchCenter = preferred != null ? preferred.transform.position : unit.transform.position;
+        float reach = type == WorkType.Wood ? treeReach : buildReach;
+        HashSet<GameObject> failed = new HashSet<GameObject>();
+        // The NavMesh is empty for a moment while it is rebuilt after building, so don't give up right away
+        float giveUpTime = Time.unscaledTime + 1.5f;
+        while (failed.Count < maxAttempts)
         {
-            unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
-            yield break;
-        }
-        while (Vector3.Distance(unitPosition, workslot.transform.position) > 0.1f && workslot != null)
-        {
+            GameObject workslot = StartWalkToSlot(navigation, type, preferred, searchCenter, failed, reach);
             if(workslot == null)
             {
-                unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
+                if(FreeSlots(type).Count == 0 || Time.unscaledTime > giveUpTime)
+                {
+                    break;
+                }
+                yield return new WaitForSecondsRealtime(0.1f);
+                if(unitStatus.orderId != order)
+                {
+                    yield break;
+                }
+                continue;
+            }
+            WorkAssignScript site = workslot.GetComponent<Durability>().workAssignScript;
+            unitStatus.workSlot = workslot;
+            unitStatus.currentWorkAssign = site;
+            site.activeWalkToPoints.Remove(workslot);
+
+            while (navigation.IsMoving && workslot != null)
+            {
+                yield return null;
+                if(unitStatus.orderId != order)
+                {
+                    yield break; // The unit got a new order on the way
+                }
+            }
+            if(workslot == null)
+            {
+                continue; // Destroyed on the way, look for something else
+            }
+            if(SimpleGoalNavigationScript.FlatDistance(unit.transform.position, workslot.transform.position) <= reach + 0.3f)
+            {
+                unitStatus.SetState(StateFor(type));
+                navigation.FaceTowards(workslot.GetComponent<Durability>().WorkCenter);
+                site.OnAssignWork(unit, workslot);
                 yield break;
             }
-            unitPosition = unit.transform.position;
-            unitPosition.z = 0;
-            yield return null;
+            // Got blocked on the way
+            failed.Add(workslot);
+            unitStatus.workSlot = null;
+            site.activeWalkToPoints.Add(workslot);
         }
-        unit.GetComponent<UnitStatus>().SetState(state);
-        OnAssignWork(unit, workslot);
-    }
-    public IEnumerator AssignRandomWorkSlotDam(GameObject unit, UnitStatus.CurrentState state)
-    {
-        unitStatus = unit.GetComponent<UnitStatus>();
-        Vector3 unitPosition = unit.transform.position;
-        unitPosition.z = 0;
-        SimpleGoalNavigationScript simpleGoalNavigationScript = unit.GetComponent<SimpleGoalNavigationScript>();
-        NavMeshAgent agent = unit.GetComponent<NavMeshAgent>();
-
-        if (activeWalkToPoints.Count == 0)
-        {
-            unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
-            unitStatus.currentWorkAssign = null;
-            yield break;
-        }
-
-        GameObject randomWorkslot = activeWalkToPoints[Random.Range(0, activeWalkToPoints.Count)];
-        unitStatus.workSlot = randomWorkslot;
-        activeWalkToPoints.Remove(randomWorkslot);
-        simpleGoalNavigationScript.SetTargetGO(randomWorkslot);
-        agent.isStopped = false;  // Make sure agent is moving
-        agent.SetDestination(randomWorkslot.transform.position);
-
-        while (agent.remainingDistance > 1.5f || agent.pathPending)
-        {
-            yield return null;
-        }
-        agent.isStopped = true;  // Stop movement precisely when within range
-        agent.SetDestination(unit.transform.position);  // Reset destination to unit positio
-        agent.isStopped = false;  // Make sure agent is moving
-        unit.GetComponent<UnitStatus>().SetState(state);
-        OnAssignWork(unit, randomWorkslot);
+        navigation.Stop();
+        unitStatus.ClearWork(true);
     }
 
-
-
-    private IEnumerator Farming(GameObject unit, GameObject workslot)
+    private static GameObject StartWalkToSlot(SimpleGoalNavigationScript navigation, WorkType type, GameObject preferred, Vector3 searchCenter, HashSet<GameObject> failed, float reach)
     {
-        GameObject targetFarm = workslot;
-        Durability durability = targetFarm.GetComponent<Durability>();
-
-        float duration = 500f;
-        float damagePerSecond = 1f;
-        
-        for (float t = 0; t < duration; t += 1f)
+        List<GameObject> candidates = FreeSlots(type).FindAll(slot => !failed.Contains(slot));
+        if(type != WorkType.Wood)
         {
+            candidates.Sort((a, b) => SimpleGoalNavigationScript.FlatDistance(a.transform.position, searchCenter)
+                .CompareTo(SimpleGoalNavigationScript.FlatDistance(b.transform.position, searchCenter)));
+        }
+        while (candidates.Count > 0)
+        {
+            int index = candidates.IndexOf(preferred);
+            if(index < 0)
+            {
+                index = type == WorkType.Wood ? Random.Range(0, candidates.Count) : 0;
+            }
+            GameObject slot = candidates[index];
+            candidates.RemoveAt(index);
+            float stopAt = slot.GetComponent<Durability>().isDam ? damStopDistance : 0f;
+            if(navigation.TryMoveWithinReach(slot.transform.position, reach, stopAt))
+            {
+                return slot;
+            }
+        }
+        return null;
+    }
 
-            int _currentDurability = durability.GetCurrentDurability();
-            if(_currentDurability <= 0 && activeWalkToPoints.Count > 0)
-            {
-                targetFarm = activeWalkToPoints[Random.Range(0, activeWalkToPoints.Count)];
-                durability = targetFarm.GetComponent<Durability>();
-                unit.GetComponent<SimpleGoalNavigationScript>().SetTargetGO(targetFarm);
-            }
-            else if(_currentDurability <= 0)
-            {
-                unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
-                yield break;
-            }
-            durability.TakeDamage((int)damagePerSecond, Durability.ResourceType.Food);
-            unit.GetComponentInChildren<Transform>().rotation = Quaternion.Euler(0, 0, 0);
+    // Farming and building: one hit per second until it is done, then on to the next one
+    private IEnumerator Working(UnitStatus unitStatus, GameObject workslot, Durability.ResourceType resourceType)
+    {
+        Durability durability = workslot.GetComponent<Durability>();
+        while (durability.GetCurrentDurability() > 0)
+        {
+            durability.TakeDamage(1, resourceType);
             yield return new WaitForSeconds(1f);
         }
-    }
-
-    private IEnumerator Building(GameObject unit, GameObject workslot)
-    {
-        GameObject targetBuilding = workslot;
-        Durability durability = targetBuilding.GetComponent<Durability>();
-
-        float duration = 500f;
-        float damagePerSecond = 1f;
-        
-        for (float t = 0; t < duration; t += 1f)
-        {
-            int _currentDurability = durability.GetCurrentDurability();
-            if(_currentDurability <= 0 && activeWalkToPoints.Count > 0)
-            {
-                targetBuilding = activeWalkToPoints[Random.Range(0, activeWalkToPoints.Count)];
-                durability = targetBuilding.GetComponent<Durability>();
-                unit.GetComponent<SimpleGoalNavigationScript>().SetTargetGO(targetBuilding);
-            }
-            else if(_currentDurability <= 0)
-            {
-                unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
-                yield break;
-            }
-            durability.TakeDamage((int)damagePerSecond, Durability.ResourceType.Building);
-            yield return new WaitForSeconds(1f);
-        }
+        activeWorkers.Remove(unitStatus);
+        SendToWork(unitStatus, workType);
     }
 }

@@ -1,6 +1,7 @@
 using UnityEngine;
 using NavMeshPlus.Components;
 using UnityEngine.UI;
+using UnityEngine.EventSystems;
 using UnityEngine.SceneManagement;
 using UnityEngine.InputSystem;
 
@@ -34,11 +35,30 @@ public class UIManager : MonoBehaviour
     public CameraNavigation CameraNavigation;
     private bool settingsOpen = false;
     public bool menuScene = false;
-    public GameObject loseScreen;
-    public TMPro.TextMeshProUGUI loseText;
+    [Header("End Screen")]
+    public GameObject endScreen;
+    public TMPro.TextMeshProUGUI endText;
+    private const string highscoreKey = "Highscore";
+    private bool gameOver = false;
+    private bool buildMenuOpen = false;
+    private bool paused = false;
+    private float gameSpeed = 1f;
+    private float nextWaterCheck;
+    private WaterHandler waterHandler;
+    [Header("Game Speed")]
+    public GameObject speedButton;
+    public TMPro.TextMeshProUGUI speedText;
+
+    // The four corner tiles are water from the start
+    public int LandTiles => (marchGameVariables.maxX - marchGameVariables.minX + 1) * (marchGameVariables.maxY - marchGameVariables.minY + 1) - 4;
+    public int SavedTiles => Mathf.Max(0, LandTiles - marchGameVariables.waterTilesCount);
     void Start()
     {
+        // A restart from the end screen can otherwise load the scene while still paused
+        Time.timeScale = 1;
         audioSource = GetComponent<AudioSource>();
+        waterHandler = tilemapPlacer.GetComponent<WaterHandler>();
+        nextWaterCheck = Time.time + 0.5f; // The border is still being set up
         marchGameVariables.waterTilesCount = 0;
         marchGameVariables.currentUnits = 0;
         marchGameVariables.possibleUnits = 3;
@@ -47,24 +67,25 @@ public class UIManager : MonoBehaviour
     }
     void Update()
     {
-        float waterPercentage = (float)marchGameVariables.waterTilesCount / 1258f; // Ensure floating-point division
-        waterPercentage = waterPercentage * 100;
+        // Share of the land that is flooded: white = all dry, red = all flooded
+        float waterFraction = Mathf.Clamp01((float)marchGameVariables.waterTilesCount / LandTiles);
+        waterCoveredImage.fillAmount = waterFraction;
+        waterCoveredImage.color = Color.Lerp(Color.white, Color.red, waterFraction);
 
-        // Normalize fill amount (0% = 0, 60% = 1)
-        float fillAmount = Mathf.Clamp01(waterPercentage / 100f);
-        waterCoveredImage.fillAmount = fillAmount;
-        
-        // Interpolate color from white to red based on percentage (0% = white, 60% = red)
-        waterCoveredImage.color = Color.Lerp(Color.white, Color.red, fillAmount);
-        if(waterCoveredImage.fillAmount >= .99f)
+        // The game runs until the water has nowhere left to go
+        if(!menuScene && !gameOver && Time.time >= nextWaterCheck)
         {
-            loseScreen.SetActive(true);
-            loseText.text = "You survived " + marchGameVariables.dayCount + " days!";
-            Time.timeScale = 0;
-            unitSelection.inMenu = true;
-            CameraNavigation.menuOpen = true;
+            nextWaterCheck = Time.time + 0.5f;
+            if(!waterHandler.CanStillSpread())
+            {
+                EndGame();
+            }
         }
-        if(Keyboard.current.escapeKey.wasPressedThisFrame && !menuScene)
+        if(gameOver)
+        {
+            return;
+        }
+        if(Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame && !menuScene)
         {
             if(buildOptions.activeSelf)
             {
@@ -86,24 +107,82 @@ public class UIManager : MonoBehaviour
         {
             return;
         }
+        if(buildMenuOpen || settingsOpen)
+        {
+            return;
+        }
         if(Input.GetKeyDown(KeyCode.Alpha1))
         {
-            Time.timeScale = 1;
+            SetGameSpeed(1);
         }
         if(Input.GetKeyDown(KeyCode.Alpha2))
         {
-            Time.timeScale = 2;
+            SetGameSpeed(2);
         }
         if(Input.GetKeyDown(KeyCode.Alpha3))
         {
-            Time.timeScale = 3;
+            SetGameSpeed(3);
         }
         if(Input.GetKeyDown(KeyCode.Space))
         {
-            Time.timeScale = 0;
+            paused = !paused;
+            UpdateTimeScale();
         }
     }
 
+    private void SetGameSpeed(float speed)
+    {
+        gameSpeed = speed;
+        paused = false;
+        speedText.text = "Speed " + speed + "x";
+        UpdateTimeScale();
+    }
+    private void ShowSpeedButton(bool show)
+    {
+        if(speedButton != null) // The main menu has none
+        {
+            speedButton.SetActive(show);
+        }
+    }
+    // Called by the speed button
+    public void ToggleGameSpeed()
+    {
+        audioSource.PlayOneShot(buildButtonSound);
+        SetGameSpeed(gameSpeed > 1 ? 1 : 2);
+        // A selected button would also be pressed by the space key, which pauses the game
+        EventSystem.current.SetSelectedGameObject(null);
+    }
+    private void UpdateTimeScale()
+    {
+        bool stopped = gameOver || buildMenuOpen || settingsOpen || paused;
+        Time.timeScale = stopped ? 0 : gameSpeed;
+    }
+
+    // Shows how much land was saved and keeps the best result
+    public void EndGame()
+    {
+        if(gameOver)
+        {
+            return;
+        }
+        gameOver = true;
+        UpdateTimeScale();
+        unitSelection.inMenu = true;
+        CameraNavigation.menuOpen = true;
+        ShowSpeedButton(false);
+
+        int highscore = PlayerPrefs.GetInt(highscoreKey, 0);
+        bool newHighscore = SavedTiles > highscore;
+        if(newHighscore)
+        {
+            highscore = SavedTiles;
+            PlayerPrefs.SetInt(highscoreKey, highscore);
+            PlayerPrefs.Save();
+        }
+        endText.text = "Land saved: " + SavedTiles + " / " + LandTiles + "\n"
+            + (newHighscore ? "New highscore!" : "Highscore: " + highscore);
+        endScreen.SetActive(true);
+    }
 
     public void OpenBuildMenu()
     {
@@ -112,7 +191,8 @@ public class UIManager : MonoBehaviour
         openBuildMenuButton.SetActive(false);
         buildOptions.SetActive(true);
         audioSource.PlayOneShot(buildButtonSound);
-        Time.timeScale = 0;
+        buildMenuOpen = true;
+        UpdateTimeScale();
         //set cursor to default
         Cursor.SetCursor(defaultCursor, Vector2.zero, CursorMode.Auto);
 
@@ -125,11 +205,13 @@ public class UIManager : MonoBehaviour
         openBuildMenuButton.SetActive(true);
         roadPreviewObject.SetActive(false);
         damPreviewObject.SetActive(false);
+        TreePreviewObject.SetActive(false);
         buildOptions.SetActive(false);
         navMeshSurface.BuildNavMeshAsync();
         farmPreviewObject.SetActive(false);
         audioSource.PlayOneShot(buildButtonSound);
-        Time.timeScale = 1;
+        buildMenuOpen = false;
+        UpdateTimeScale();
     }
 
     public void BuildRoad()
@@ -226,6 +308,12 @@ public class UIManager : MonoBehaviour
     }
     public void BuildTree()
     {
+        if(marchGameVariables.food < TilemapPlacer.treeFoodCost)
+        {
+            audioSource.PlayOneShot(CancelButtonSound);
+            Debug.Log("Not enough food");
+            return;
+        }
         audioSource.PlayOneShot(selectButtonSound);
         tilemapPlacer.isBuilding = true;
         TreePreviewObject.SetActive(true);
@@ -246,6 +334,7 @@ public class UIManager : MonoBehaviour
     public void OpenSettingsMenu()
     {
         unitSelection.inMenu = true;
+        ShowSpeedButton(false);
         closeBuildMenuButton.SetActive(false);
         openBuildMenuButton.SetActive(false);
         buildOptions.SetActive(false);
@@ -254,7 +343,7 @@ public class UIManager : MonoBehaviour
         menuItems.SetActive(true);
         settingsMenu.SetActive(false);
         settingsOpen = true;
-        Time.timeScale = 0;
+        UpdateTimeScale();
         CameraNavigation.CenterCamera();
     }
     public void CloseSettingsMenu()
@@ -262,13 +351,14 @@ public class UIManager : MonoBehaviour
         unitSelection.inMenu = false;
         CameraNavigation.menuOpen = false;
         settingsOpen = false;
+        ShowSpeedButton(true);
         openBuildMenuButton.SetActive(true);
         closeBuildMenuButton.SetActive(false);
         buildOptions.SetActive(false);
         menuItems.SetActive(false);
         settingsMenu.SetActive(false);
         audioSource.PlayOneShot(selectButtonSound);
-        Time.timeScale = 1;
+        UpdateTimeScale();
     }
     public void OpenAudioSettings()
     {

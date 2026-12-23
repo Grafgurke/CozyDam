@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Tilemaps;
+using UnityEngine.EventSystems;
 using NavMeshPlus.Components;
 
 public class TilemapPlacer : MonoBehaviour
@@ -39,6 +40,11 @@ public class TilemapPlacer : MonoBehaviour
     [SerializeField] GameObject buildingObject;
     public NavMeshSurface navMeshSurface;
     public WorkAssignScript treeWorkAssign;
+    public const int treeFoodCost = 3;
+    private static readonly Vector3 treeOffset = new Vector3(-0.871f, 0, 0); // Centers the tree on its tile
+    [Header("Natural Regrowth")]
+    [SerializeField] private float treesPerLandTile = 0.07f; // The forest grows back towards this
+    [SerializeField] [Range(0, 1)] private float regrowShare = 0.25f; // Share of the missing trees that sprout per day
     private int minX;
     private int maxX;
     private int minY;
@@ -92,6 +98,10 @@ public class TilemapPlacer : MonoBehaviour
             Vector3 snappedWorldPosition = groundTilemap.CellToWorld(cellPosition);
 
             previewObject.transform.position = snappedWorldPosition;
+            if (Input.GetMouseButtonDown(0) && EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
+            {
+                return; // The click was meant for a button
+            }
             switch (tileType)
             {
                 case TileType.Road:
@@ -120,9 +130,9 @@ public class TilemapPlacer : MonoBehaviour
     }
     void HandleUnitPlacement(Vector3Int cellPosition)
     {
-        if (Input.GetMouseButtonDown(0) && isWithinBounds(cellPosition) && marchGameVariables.currentUnits < marchGameVariables.possibleUnits && marchGameVariables.food >= 20) 
+        if (Input.GetMouseButtonDown(0) && isOnLand(cellPosition) && marchGameVariables.currentUnits < marchGameVariables.possibleUnits && marchGameVariables.food >= 20) 
         {
-            if (isWithinBounds(cellPosition))
+            if (isOnLand(cellPosition))
             {
                 // Place the unit
                 marchGameVariables.food -= 20;
@@ -142,18 +152,12 @@ public class TilemapPlacer : MonoBehaviour
 
     void HandleTreePlacement(Vector3Int cellPosition)
     {
-        if (Input.GetMouseButtonDown(0) && isWithinBounds(cellPosition)) 
+        if (Input.GetMouseButtonDown(0))
         {
-            if (isWithinBounds(cellPosition))
+            if (marchGameVariables.food >= treeFoodCost && IsTreeSpotFree(cellPosition))
             {
-                // Place the tree
-                Vector3 snappedWorldPosition = groundTilemap.CellToWorld(cellPosition);
-                snappedWorldPosition += new Vector3(-0.871f, 0, 0); // Center the tree
-                int randomIndex = Random.Range(0, Trees.Count);
-                GameObject tempTree = Instantiate(Trees[randomIndex], snappedWorldPosition, Quaternion.identity);
-                tempTree.GetComponent<Durability>().workAssignScript = treeWorkAssign;
-                float randomGrowChance = Random.Range(0.3f, 0.7f);
-                marchGameVariables.plantedTrees.Add(tempTree,randomGrowChance);
+                marchGameVariables.food -= treeFoodCost;
+                PlantTree(cellPosition, 1f); // Paid trees always grow the next day
                 audioSource.PlayOneShot(treePlacementSound);
             }
         }
@@ -168,11 +172,70 @@ public class TilemapPlacer : MonoBehaviour
     }
 
 
+    void PlantTree(Vector3Int cell, float growChance)
+    {
+        GameObject tree = Instantiate(Trees[Random.Range(0, Trees.Count)], groundTilemap.CellToWorld(cell) + treeOffset, Quaternion.identity);
+        tree.GetComponent<Durability>().workAssignScript = treeWorkAssign;
+        marchGameVariables.plantedTrees.Add(tree, growChance);
+    }
+
+    public GameObject GetSapling(Vector3Int cell)
+    {
+        foreach (GameObject sapling in marchGameVariables.plantedTrees.Keys)
+        {
+            if (sapling != null && groundTilemap.WorldToCell(sapling.transform.position - treeOffset + new Vector3(0, 0.5f, 0)) == cell)
+            {
+                return sapling;
+            }
+        }
+        return null;
+    }
+
+    bool IsTreeSpotFree(Vector3Int cell)
+    {
+        if (!isOnLand(cell) || roadTilemap.HasTile(cell) || buildingTilemap.HasTile(cell) || damTilemap.HasTile(cell) || GetSapling(cell) != null)
+        {
+            return false;
+        }
+        Vector3 center = groundTilemap.CellToWorld(cell) + new Vector3(0, 0.5f, 0);
+        foreach (GameObject tree in GameObject.FindGameObjectsWithTag("Tree"))
+        {
+            if (SimpleGoalNavigationScript.FlatDistance(tree.GetComponent<Durability>().WorkCenter, center) < 0.8f)
+            {
+                return false;
+            }
+        }
+        foreach (Collider2D other in Physics2D.OverlapCircleAll(center, 0.4f))
+        {
+            if (other.CompareTag("Building") || other.CompareTag("FinishedBuilding") || other.CompareTag("FoodResource") || other.CompareTag("DamBuilding"))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Called every morning: some of the missing trees sprout again on free land
+    public void RegrowTrees(int landTiles)
+    {
+        int missing = Mathf.RoundToInt(landTiles * treesPerLandTile) - GameObject.FindGameObjectsWithTag("Tree").Length;
+        int sprouts = Mathf.CeilToInt(missing * regrowShare);
+        for (int attempts = sprouts * 20; sprouts > 0 && attempts > 0; attempts--)
+        {
+            Vector3Int cell = new Vector3Int(Random.Range(minX + 1, maxX), Random.Range(minY + 1, maxY), 0);
+            if (IsTreeSpotFree(cell))
+            {
+                PlantTree(cell, Random.Range(0.3f, 0.7f));
+                sprouts--;
+            }
+        }
+    }
+
     void HandleGroundPlacement(Vector3Int cellPosition)
     {
-        if (Input.GetMouseButtonDown(0) && isWithinBounds(cellPosition)) 
+        if (Input.GetMouseButtonDown(0) && isOnLand(cellPosition)) 
         {
-            if (isWithinBounds(cellPosition))
+            if (isOnLand(cellPosition))
             {
                 roadTilemap.SetTile(cellPosition, null); 
                 groundTilemap.SetTile(cellPosition, groundTile);
@@ -189,9 +252,9 @@ public class TilemapPlacer : MonoBehaviour
     }
     void HandleFarmPlacement(Vector3Int position)
     {
-        if (Input.GetMouseButtonDown(0) && isWithinBounds(position) && !isCollidingWithOtherBuilding(position) && marchGameVariables.wood >= 20) 
+        if (Input.GetMouseButtonDown(0) && isOnLand(position) && !isCollidingWithOtherBuilding(position) && marchGameVariables.wood >= 20) 
         {
-            if (isWithinBounds(position))
+            if (isOnLand(position))
             {
                 // Place the farm
                 
@@ -202,6 +265,10 @@ public class TilemapPlacer : MonoBehaviour
                 Vector3Int tilePosXNegNeighbor = new Vector3Int(tilePos.x - 1, tilePos.y, 0);
                 Vector3Int tilePosYNegNeighbor = new Vector3Int(tilePos.x, tilePos.y - 1, 0);
 
+                if(waterTilemap.HasTile(tilePosXNeighbor) || waterTilemap.HasTile(tilePosYNeighbor) || waterTilemap.HasTile(tilePosXNegNeighbor) || waterTilemap.HasTile(tilePosYNegNeighbor))
+                {
+                    return;
+                }
                 if(roadTilemap.HasTile(tilePos) || roadTilemap.HasTile(tilePosXNeighbor) || roadTilemap.HasTile(tilePosYNeighbor) || roadTilemap.HasTile(tilePosXNegNeighbor) || roadTilemap.HasTile(tilePosYNegNeighbor))
                 {
                     return;
@@ -241,9 +308,9 @@ public class TilemapPlacer : MonoBehaviour
     void HandleDamPlacement(Vector3Int position)
     {
         Vector3Int collidingPosition = new Vector3Int(position.x, position.y, position.z);
-        if (Input.GetMouseButtonDown(0) && isWithinBounds(position) && !isCollidingWithOtherBuilding(collidingPosition) && !waterTilemap.HasTile(position) && marchGameVariables.wood >=50) // Left mouse button
+        if (Input.GetMouseButtonDown(0) && isOnLand(position) && !isCollidingWithOtherBuilding(collidingPosition) && !waterTilemap.HasTile(position) && marchGameVariables.wood >=50) // Left mouse button
         {
-            if (isWithinBounds(position))
+            if (isOnLand(position))
             {
 
                 Vector3 snappedWorldPosition = groundTilemap.CellToWorld(position);
@@ -268,7 +335,7 @@ public class TilemapPlacer : MonoBehaviour
     
     void HandleTileType(Vector3Int cellPosition, TileType tileType, Tilemap tilemap)
     {
-        if (Input.GetMouseButtonDown(0) && isWithinBounds(cellPosition)) 
+        if (Input.GetMouseButtonDown(0) && isOnLand(cellPosition)) 
         {
             if(tileType == TileType.Road && marchGameVariables.wood >= 5)
             {
@@ -282,10 +349,10 @@ public class TilemapPlacer : MonoBehaviour
             else if(tileType == TileType.Building && marchGameVariables.wood >= 20 && marchGameVariables.food >= 10)
             {
                 // Check if we have enough space to place all 4 building tiles
-                if (isWithinBounds(cellPosition) && 
-                    isWithinBounds(new Vector3Int(cellPosition.x + 1, cellPosition.y, 0)) &&
-                    isWithinBounds(new Vector3Int(cellPosition.x, cellPosition.y + 1, 0)) &&
-                    isWithinBounds(new Vector3Int(cellPosition.x + 1, cellPosition.y + 1, 0))
+                if (isOnLand(cellPosition) && 
+                    isOnLand(new Vector3Int(cellPosition.x + 1, cellPosition.y, 0)) &&
+                    isOnLand(new Vector3Int(cellPosition.x, cellPosition.y + 1, 0)) &&
+                    isOnLand(new Vector3Int(cellPosition.x + 1, cellPosition.y + 1, 0))
                     && !isCollidingWithOtherBuilding(cellPosition) && !isCollidingWithOtherBuilding(new Vector3Int(cellPosition.x + 1, cellPosition.y, 0)) && !isCollidingWithOtherBuilding(new Vector3Int(cellPosition.x, cellPosition.y + 1, 0)) && !isCollidingWithOtherBuilding(new Vector3Int(cellPosition.x + 1, cellPosition.y + 1, 0)))
                 {
                     for (int xOffset = 0; xOffset <= 1; xOffset++)
@@ -317,9 +384,9 @@ public class TilemapPlacer : MonoBehaviour
         }
     }
 
-    bool isWithinBounds(Vector3Int cellPosition)
+    bool isOnLand(Vector3Int cellPosition)
     {
-        return cellPosition.x >= minX && cellPosition.x <= maxX && cellPosition.y >= minY && cellPosition.y <= maxY;
+        return !waterTilemap.HasTile(cellPosition) && cellPosition.x >= minX && cellPosition.x <= maxX && cellPosition.y >= minY && cellPosition.y <= maxY;
     }
 
     void PlaceRoadTile(Vector3Int cellPosition, Tilemap tilemap)
@@ -328,6 +395,10 @@ public class TilemapPlacer : MonoBehaviour
     }
     bool isCollidingWithOtherBuilding(Vector3Int cellPosition)
     {
+        if (GetSapling(cellPosition) != null)
+        {
+            return true;
+        }
         //cast a box around the building to check for collisions
         Vector3 overlapPosistion = groundTilemap.CellToWorld(cellPosition);
         overlapPosistion.y += 1f;

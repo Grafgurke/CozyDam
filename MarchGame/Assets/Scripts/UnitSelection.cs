@@ -1,5 +1,6 @@
 using UnityEngine;
 using System.Collections.Generic;
+using UnityEngine.EventSystems;
 
 public class UnitSelection : MonoBehaviour
 {
@@ -20,10 +21,17 @@ public class UnitSelection : MonoBehaviour
     {
         if(isBuildingUnit || inMenu)
         {
+            if(isSelecting)
+            {
+                isSelecting = false;
+                selectionBox.gameObject.SetActive(false);
+            }
             return;
         }
+        bool pointerOverUI = EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
 
-        if (Input.GetMouseButtonDown(1))
+        // Left mouse button selects units
+        if (Input.GetMouseButtonDown(0) && !pointerOverUI)
         {
             foreach (GameObject unit in selectedUnits)
             {
@@ -36,14 +44,14 @@ public class UnitSelection : MonoBehaviour
             selectionBox.gameObject.SetActive(true);
         }
 
-        if (Input.GetMouseButton(1))
+        if (Input.GetMouseButton(0) && isSelecting)
         {
             currentMousePos = Camera.main.ScreenToWorldPoint(Input.mousePosition);
             _currentMousePos = Input.mousePosition;
             UpdateSelectionBox();
         }
 
-        if (Input.GetMouseButtonUp(1))
+        if (Input.GetMouseButtonUp(0) && isSelecting)
         {
             isSelecting = false;
             selectionBox.gameObject.SetActive(false);
@@ -106,8 +114,8 @@ public class UnitSelection : MonoBehaviour
 
 
 
-        // Handle right-click interactions
-        if (Input.GetMouseButtonDown(0) && selectedUnits.Count > 0)
+        // Right mouse button gives orders
+        if (Input.GetMouseButtonDown(1) && !pointerOverUI && selectedUnits.Count > 0)
         {
             Vector3 worldClickPosition = Camera.main.ScreenToWorldPoint(Input.mousePosition);
             worldClickPosition.z = 0; // Ensure correct 2D positioning
@@ -117,125 +125,67 @@ public class UnitSelection : MonoBehaviour
 
             if (hit.collider != null && hit.collider.CompareTag("Tree"))
             {
-                int selectionCount = 0;
-               // WorkAssignScript workAssign = hit.collider.GetComponent<WorkAssignScript>();
-                Durability durability = hit.collider.GetComponent<Durability>();
-                WorkAssignScript workAssign = durability.workAssignScript;
-                foreach(GameObject unit in selectedUnits)
-                {
-
-                    UnitStatus _unitStatus = unit.GetComponent<UnitStatus>();
-                    if(_unitStatus.currentState == UnitStatus.CurrentState.WoodCutting)
-                    {
-                        return;
-                    }
-                    else
-                    {
-                        _unitStatus.SetWorkAssign(workAssign);
-                        if(selectionCount == 0)
-                        {
-                            StartCoroutine(workAssign.AssignSetWorkslot(unit, UnitStatus.CurrentState.WoodCutting, hit.collider.gameObject));
-                            selectionCount++;
-                        }
-                        else
-                        {
-                            StartCoroutine(workAssign.AssignRandomWorkSlot(unit, UnitStatus.CurrentState.WoodCutting));
-                        }
-                    }
-                    unit.GetComponent<UnitStatus>().SetSelected(false);
-                }
-                selectedUnits.Clear();
+                GameObject clickedTree = hit.collider.gameObject;
+                SendSelectedToWork(clickedTree.GetComponent<Durability>().workAssignScript, clickedTree);
             }
-            else if(hit.collider != null && hit.collider.CompareTag("Building"))
+            else if(hit.collider != null && (hit.collider.CompareTag("Building") || hit.collider.CompareTag("FoodResource") || hit.collider.CompareTag("DamBuilding")))
             {
                 WorkAssignScript workAssign = hit.collider.GetComponent<WorkAssignScript>();
-                foreach(GameObject unit in selectedUnits)
-                {
-                    
-                    UnitStatus _unitStatus = unit.GetComponent<UnitStatus>();
-                    if(_unitStatus.currentState == UnitStatus.CurrentState.Building)
-                    {
-                        return;
-                    }
-                    else
-                    {
-                        _unitStatus.SetWorkAssign(workAssign);
-                        StartCoroutine(workAssign.AssignRandomWorkSlot(unit, UnitStatus.CurrentState.Building));
-                    }
-                    unit.GetComponent<UnitStatus>().SetSelected(false);
-                }
-                selectedUnits.Clear();
-            }
-            else if(hit.collider != null && hit.collider.CompareTag("FoodResource"))
-            {
-                WorkAssignScript workAssign = hit.collider.GetComponent<WorkAssignScript>();
-                foreach(GameObject unit in selectedUnits)
-                {
-                    UnitStatus _unitStatus = unit.GetComponent<UnitStatus>();
-                    if(_unitStatus.currentState == UnitStatus.CurrentState.Farming)
-                    {
-                        return;
-                    }
-                    else
-                    {
-                        _unitStatus.SetWorkAssign(workAssign);
-                        StartCoroutine(workAssign.AssignRandomWorkSlot(unit, UnitStatus.CurrentState.Farming));
-                    }
-                    unit.GetComponent<UnitStatus>().SetSelected(false);
-                }
-                selectedUnits.Clear();
-            }
-            else if(hit.collider != null && hit.collider.CompareTag("DamBuilding"))
-            {
-                WorkAssignScript workAssign = hit.collider.GetComponent<WorkAssignScript>();
-                foreach(GameObject unit in selectedUnits)
-                {
-                    UnitStatus _unitStatus = unit.GetComponent<UnitStatus>();
-                    if(_unitStatus.currentState == UnitStatus.CurrentState.Building)
-                    {
-                        return;
-                    }
-                    else
-                    {
-                        _unitStatus.SetWorkAssign(workAssign);
-                        StartCoroutine(workAssign.AssignRandomWorkSlotDam(unit, UnitStatus.CurrentState.Building));
-                    }
-                    unit.GetComponent<UnitStatus>().SetSelected(false);
-                }
-                selectedUnits.Clear();
-                
+                SendSelectedToWork(workAssign, workAssign.WalkToPoints[0]);
             }
             else
             {
-
-                float spreadRadius = 1.5f;
-
-                for (int i = 0; i < selectedUnits.Count; i++)
-                {
-                    if(selectedUnits[i].GetComponent<UnitStatus>().currentWorkAssign != null)
-                    {
-
-                        selectedUnits[i].GetComponent<UnitStatus>().currentWorkAssign.UnAssignWork(selectedUnits[i].GetComponent<UnitStatus>());
-                        
-                    }
-                    spreadRadius += 0.2f;
-                    Vector3 randomOffset = Random.insideUnitCircle * spreadRadius;
-                    if (selectedUnits.Count == 1)
-                    {
-                        randomOffset = Vector3.zero;
-                    }
-
-                    Vector3 finalPosition = worldClickPosition + randomOffset;
-                    selectedUnits[i].GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
-                    selectedUnits[i].GetComponent<SimpleGoalNavigationScript>().SetTargetTransform(finalPosition);
-                    
-                }
+                MoveUnitsTo(worldClickPosition);
             }
         }
     }
 
+    // Every unit gets its own spot around the target, so the group doesn't fight over one point
+    void MoveUnitsTo(Vector3 target)
+    {
+        List<GameObject> units = new List<GameObject>(selectedUnits);
+        for (int i = 0; units.Count > 0; i++)
+        {
+            float angle = i * 2.4f; // Golden angle, fills a circle evenly
+            float radius = 1.1f * Mathf.Sqrt(i);
+            Vector3 spot = target + new Vector3(Mathf.Cos(angle) * radius, Mathf.Sin(angle) * radius * 0.7f, 0f);
 
+            GameObject closest = units[0];
+            foreach (GameObject unit in units)
+            {
+                if(SimpleGoalNavigationScript.FlatDistance(unit.transform.position, spot) < SimpleGoalNavigationScript.FlatDistance(closest.transform.position, spot))
+                {
+                    closest = unit;
+                }
+            }
+            units.Remove(closest);
 
+            UnitStatus status = closest.GetComponent<UnitStatus>();
+            if(status.currentWorkAssign != null)
+            {
+                status.currentWorkAssign.UnAssignWork(status);
+            }
+            status.ClearWork();
+            closest.GetComponent<SimpleGoalNavigationScript>().MoveTo(spot);
+        }
+    }
+
+    // One unit takes the clicked spot, the others spread out over free work of the same kind
+    void SendSelectedToWork(WorkAssignScript workAssign, GameObject clickedSlot)
+    {
+        foreach(GameObject unit in selectedUnits)
+        {
+            UnitStatus unitStatus = unit.GetComponent<UnitStatus>();
+            unitStatus.SetSelected(false);
+            if(unitStatus.workSlot == clickedSlot)
+            {
+                continue; // Already on it
+            }
+            unitStatus.SetWorkAssign(workAssign);
+            WorkAssignScript.SendToWork(unitStatus, workAssign.workType, clickedSlot);
+        }
+        selectedUnits.Clear();
+    }
 
     void SelectUnits()
     {

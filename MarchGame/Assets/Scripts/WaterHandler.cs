@@ -17,7 +17,6 @@ public class WaterHandler : MonoBehaviour
     
     private List<Vector3Int> waterTiles = new List<Vector3Int>();
     public float floodInterval = 1.6f; 
-    private int maxWaterTiles = 800;
     private bool floodStarted = false;
     public AudioClip waterSound;
 
@@ -100,10 +99,12 @@ public class WaterHandler : MonoBehaviour
             
         floodStarted = true;
         
-        Vector3Int initialTile = GetRandomBorderTile();
-        StartCoroutine(PlaceWaterTileAsync(initialTile));
-        
-        CreateWaterAudioSource(initialTile, true);
+        // Each night the water breaks in at a new spot, unless the whole border is dammed or flooded
+        if (TryGetRandomBorderTile(out Vector3Int initialTile))
+        {
+            StartCoroutine(PlaceWaterTileAsync(initialTile));
+            CreateWaterAudioSource(initialTile, true);
+        }
         if(lastWaterAudioSource != null)
         {
             Destroy(lastWaterAudioSource);
@@ -112,7 +113,13 @@ public class WaterHandler : MonoBehaviour
         StartCoroutine(FloodRoutine());
     }
     
-    private Vector3Int GetRandomBorderTile()
+    // False once every dry tile is behind dams or there is no dry tile left
+    public bool CanStillSpread()
+    {
+        return TryGetRandomBorderTile(out _) || waterTiles.Exists(position => GetAdjacentTiles(position).Count > 0);
+    }
+
+    private bool TryGetRandomBorderTile(out Vector3Int tile)
     {
         List<Vector3Int> borderPositions = new List<Vector3Int>();
         
@@ -128,12 +135,20 @@ public class WaterHandler : MonoBehaviour
             borderPositions.Add(new Vector3Int(maxX, y, 0));
         }
         
-        return borderPositions[Random.Range(0, borderPositions.Count)];
+        borderPositions.RemoveAll(position => !CanFloodToPosition(position));
+        tile = borderPositions.Count > 0 ? borderPositions[Random.Range(0, borderPositions.Count)] : default;
+        return borderPositions.Count > 0;
     }
     
     private IEnumerator PlaceWaterTileAsync(Vector3Int position)
     {
         CheckForResources(position);
+        GameObject sapling = GetComponent<TilemapPlacer>().GetSapling(position);
+        if (sapling != null)
+        {
+            marchGameVariables.plantedTrees.Remove(sapling);
+            Destroy(sapling);
+        }
 
         foreach (Tilemap tilemap in environmentTilemaps)
         {
@@ -154,6 +169,7 @@ public class WaterHandler : MonoBehaviour
         if (!waterTiles.Contains(position))
         {
             waterTiles.Add(position);
+            marchGameVariables.waterTilesCount = waterTiles.Count;
 
             Vector3 worldPos = waterTilemap.CellToWorld(position);
             worldPos.y += 0.5f;
@@ -235,7 +251,7 @@ public class WaterHandler : MonoBehaviour
     
     private IEnumerator FloodRoutine()
     {
-        while (waterTiles.Count < maxWaterTiles)
+        while (true)
         {
             yield return new WaitForSeconds(floodInterval);
             
@@ -254,8 +270,6 @@ public class WaterHandler : MonoBehaviour
             Vector3Int nextFloodPos = expansionPositions[Random.Range(0, expansionPositions.Count)];
             StartCoroutine(PlaceWaterTileAsync(nextFloodPos));
             lastWaterAudioSourcePosition = nextFloodPos;
-            
-            marchGameVariables.waterTilesCount = waterTiles.Count;
         }
         
         if (firstWaterAudioSource != null)

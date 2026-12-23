@@ -20,3 +20,7 @@ MonoBehaviour:
   food: 892
   possibleUnits: 3
   currentUnits: 1
+  woodIcon: {fileID: 654931223, guid: 526a2cb11aa2b3e4a860caf56446589f, type: 3}
+  foodIcon: {fileID: -1281487090, guid: bbf15aa795a9e2f4fa4c0a6fcff032a7, type: 3}
+  forkIcon: {fileID: 21300000, guid: 5b0c1f7e2d9a4c3f8e6a7d1b2c3e4f50, type: 3}
+  popupFont: {fileID: 11400000, guid: 1586dbfd273036e4081d661e2e1fd675, type: 2}

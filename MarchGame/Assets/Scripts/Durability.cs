@@ -1,12 +1,15 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.AI;
 
 public class Durability : MonoBehaviour
 {
     [SerializeField] public int maxDurability;
     private int currentDurability;
     private bool destroyed = false;
+    private const float harvestMarkerHeight = 1.9f;
+    private SpriteRenderer harvestMarker;
 
     [Header("Building")]
     public bool isBuilding = false;
@@ -42,6 +45,16 @@ public class Durability : MonoBehaviour
         Building
     }
     public ResourceType resourceType;
+
+    // Middle of the trunk for trees
+    public Vector3 WorkCenter
+    {
+        get
+        {
+            NavMeshObstacle obstacle = GetComponent<NavMeshObstacle>();
+            return obstacle != null ? transform.TransformPoint(obstacle.center) : transform.position;
+        }
+    }
 
     void Start()
     {
@@ -89,6 +102,7 @@ public class Durability : MonoBehaviour
             }
             else if(resourceType == ResourceType.Food)
             {
+                UpdateHarvestMarker();
                 if(currentDurability > maxDurability/3)
                 {
                     farmStage1.SetActive(true);
@@ -107,6 +121,7 @@ public class Durability : MonoBehaviour
                     farmStage2.SetActive(false);
                     farmStage3.SetActive(true);
                     marchGameVariables.food += 10;
+                    ShowGain(marchGameVariables.foodIcon, 10);
                     destroyed = true;
                     workAssignScript.boxCollider2DFarm.enabled = false;
                     marchGameVariables.refreshables.Add(this,1);
@@ -124,9 +139,9 @@ public class Durability : MonoBehaviour
                 Destroy(buildingStage1);
                 destroyed = true;
                 workAssignScript.DestroyBuilding();
-                workAssignScript.UnAssignWork();
-                Destroy(this);
                 workAssignScript.activeWalkToPoints.Remove(gameObject);
+                workAssignScript.ReleaseWorkers();
+                Destroy(this);
                 marchGameVariables.possibleUnits+=2;
             }
         }
@@ -140,7 +155,7 @@ public class Durability : MonoBehaviour
                 workAssignScript.activeWalkToPoints.Remove(gameObject);
                 TilemapPlacer tilemapPlacer = FindFirstObjectByType<TilemapPlacer>();
                 tilemapPlacer.PlaceDam(this.gameObject.transform.position);
-                workAssignScript.UnAssignWork();
+                workAssignScript.ReleaseWorkers();
                 workAssignScript.DestroyScript();
                 Destroy(this);
             }
@@ -152,13 +167,46 @@ public class Durability : MonoBehaviour
         if(resourceType == ResourceType.Wood)
         {
             marchGameVariables.wood += damage;
+            ShowGain(marchGameVariables.woodIcon, damage);
         }
         else if(resourceType == ResourceType.Food)
         {
             marchGameVariables.food += damage;
+            ShowGain(marchGameVariables.foodIcon, damage);
         }
         playRandomSound(resourceType);
         currentDurability -= damage;
+    }
+    // A fork hovers over the field while it is ripe and no unit is on it
+    private void UpdateHarvestMarker()
+    {
+        bool ready = workAssignScript.activeWalkToPoints.Contains(gameObject);
+        if(harvestMarker == null)
+        {
+            if(!ready)
+            {
+                return;
+            }
+            harvestMarker = new GameObject("HarvestMarker").AddComponent<SpriteRenderer>();
+            harvestMarker.sprite = marchGameVariables.forkIcon;
+            harvestMarker.sortingLayerID = SortingLayer.NameToID("Beaver");
+            harvestMarker.sortingOrder = 50;
+            harvestMarker.transform.localScale = Vector3.one * (harvestMarkerHeight / harvestMarker.sprite.bounds.size.y);
+            harvestMarker.transform.SetParent(transform, true);
+        }
+        harvestMarker.gameObject.SetActive(ready);
+        if(ready)
+        {
+            BoxCollider2D field = workAssignScript.boxCollider2DFarm;
+            Vector3 position = field.transform.TransformPoint(field.offset);
+            position.y += 1.7f + 0.15f * Mathf.Sin(Time.time * 3f);
+            position.z = 0f;
+            harvestMarker.transform.position = position;
+        }
+    }
+    private void ShowGain(Sprite icon, int amount)
+    {
+        ResourcePopup.Show(marchGameVariables, icon, amount, WorkCenter + Vector3.up * 1.5f);
     }
     public int GetCurrentDurability()
     {
@@ -190,7 +238,8 @@ public class Durability : MonoBehaviour
             workAssignScript.activeWalkToPoints.Remove(gameObject);
         }
         workAssignScript.WalkToPoints.Remove(gameObject);
-        if(workAssignScript.WalkToPoints.Count == 0)
+        // All trees share one WorkAssignScript, so it has to outlive the last tree
+        if(workAssignScript.workType != WorkAssignScript.WorkType.Wood && workAssignScript.WalkToPoints.Count == 0)
         {
             workAssignScript.DestroyThis();
         }
@@ -239,15 +288,13 @@ public class Durability : MonoBehaviour
            // Debug.Log("Current durabilityyyyy: " + _currentDurability + "activeWalkToPoints: " + activeWalkToPoints.Count + "duration: " + t);
             if( _currentDurability <= 0 && workAssignScript.activeWalkToPoints.Count > 0)
             {
-                unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
-                //StartCoroutine(workAssignScript.AssignRandomWorkSlot(unit, UnitStatus.CurrentState.WoodCutting));
-                workAssignScript.OnAssignRandomWork(unit, UnitStatus.CurrentState.WoodCutting);
+                WorkAssignScript.SendToWork(unit.GetComponent<UnitStatus>(), WorkAssignScript.WorkType.Wood);
                 durability.StartCoroutine(durability.WaitForDestruction());
                 yield break;
             }
             else if(_currentDurability <= 0 && workAssignScript.activeWalkToPoints.Count <= 0)
             {
-                unit.GetComponent<UnitStatus>().SetState(UnitStatus.CurrentState.Idle);
+                unit.GetComponent<UnitStatus>().ClearWork(true);
                 durability.StartCoroutine(durability.WaitForDestruction());
                 yield break;
             }
@@ -261,12 +308,18 @@ public class Durability : MonoBehaviour
     {
         Debug.Log("Work unassigned from Durability");
         StopAllCoroutines();
-        unitStatus_.SetState(UnitStatus.CurrentState.Idle);
-        if(unitStatus_.workSlot != null)
+        if(currentDurability > 0)
         {
-            workAssignScript.activeWalkToPoints.Add(unitStatus_.workSlot);
+            if(!workAssignScript.activeWalkToPoints.Contains(gameObject))
+            {
+                workAssignScript.activeWalkToPoints.Add(gameObject);
+            }
         }
-        unitStatus_.workSlot = null;
-        unitStatus_.currentWorkAssign = null;
+        else if(resourceType == ResourceType.Wood)
+        {
+            // Already felled: the coroutine that would have removed the stump was just stopped
+            StartCoroutine(WaitForDestruction());
+        }
+        unitStatus_.ClearWork();
     }
 }

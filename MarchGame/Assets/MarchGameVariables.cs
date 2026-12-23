@@ -19,4 +19,10 @@ public class MarchGameVariables : ScriptableObject
     public Dictionary<GameObject, float> plantedTrees = new Dictionary<GameObject, float>();
     public int waterTilesCount;
     public int dayCount;
+
+    [Header("Feedback")]
+    public Sprite woodIcon;
+    public Sprite foodIcon;
+    public Sprite forkIcon;
+    public TMPro.TMP_FontAsset popupFont;
 }
