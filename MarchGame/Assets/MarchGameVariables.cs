@@ -24,5 +24,10 @@ public class MarchGameVariables : ScriptableObject
     public Sprite woodIcon;
     public Sprite foodIcon;
     public Sprite forkIcon;
+    public Sprite axeIcon;
+    public Sprite hammerIcon;
+    public Sprite markerBubble;
+    public Sprite confirmIcon;
+    public Sprite previewTile;
     public TMPro.TMP_FontAsset popupFont;
 }

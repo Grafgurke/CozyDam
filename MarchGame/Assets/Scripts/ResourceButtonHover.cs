@@ -13,22 +13,40 @@ public class ResourceButtonHover : MonoBehaviour, IPointerEnterHandler, IPointer
 
     private Vector3 originalScale;
     private Vector3 scaledUpSize;
+    private bool alwaysShowCost; // There is no hovering with a finger
     private float tweenTime = 0.2f; // Animation duration
 
     void Start()
     {
+        alwaysShowCost = GameInput.UsingTouch;
         originalScale = transform.localScale;
         scaledUpSize = originalScale * 1.2f;
 
         if (woodNeeded != null)
         {
             woodNeededText.text = "x " + woodCost;
-            woodNeeded.SetActive(false); // Hide initially
+            woodNeeded.SetActive(alwaysShowCost);
         }
         if (foodNeeded != null)
         {
             foodNeededText.text = "x " + foodCost;
-            foodNeeded.SetActive(false); // Hide initially
+            foodNeeded.SetActive(alwaysShowCost);
+        }
+        if (alwaysShowCost)
+        {
+            EnlargeCost(woodNeeded);
+            EnlargeCost(foodNeeded);
+        }
+    }
+
+    // Readable on a small screen
+    private static void EnlargeCost(GameObject cost)
+    {
+        if (cost != null)
+        {
+            cost.transform.localScale *= 1.3f;
+            Vector3 position = cost.transform.localPosition;
+            cost.transform.localPosition = new Vector3(position.x * 1.3f, position.y, position.z);
         }
     }
 
@@ -52,11 +70,11 @@ public class ResourceButtonHover : MonoBehaviour, IPointerEnterHandler, IPointer
 
         if (foodNeeded != null)
         {
-            foodNeeded.SetActive(false);
+            foodNeeded.SetActive(alwaysShowCost);
         }
         if (woodNeeded != null)
         {
-            woodNeeded.SetActive(false);
+            woodNeeded.SetActive(alwaysShowCost);
         }
     }
 }

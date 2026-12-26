@@ -130,7 +130,7 @@ public class WorkAssignScript : MonoBehaviour
     {
         unitStatus.StartCoroutine(FindWork(unitStatus, type, preferred));
     }
-    private static List<GameObject> FreeSlots(WorkType type)
+    public static List<GameObject> FreeSlots(WorkType type)
     {
         List<GameObject> slots = new List<GameObject>();
         foreach(WorkAssignScript site in sites)

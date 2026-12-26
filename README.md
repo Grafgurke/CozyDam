@@ -28,6 +28,8 @@ Below are some gifs of the various activitys. The flood returns stronger every n
 
 **Controls:** drag with the left mouse button to select beavers and right-click to give them an order. In build mode, left-click places and right-click cancels. Move the camera with WASD, the arrow keys or the middle mouse button, and zoom with the mouse wheel. 1, 2 and 3 change the game speed, Space pauses and Escape opens the menu.
 
+**Touch controls (Android):** drag to move the map and pinch to zoom. Tap a beaver to select it, or press Select and draw a box around several. Icons then show up over free trees, farms and building sites: tap one to send your beavers to work, or tap the ground to move them. In build mode, the first tap shows the building in green, or in red if it can't go there. Tap it again to build.
+
 The environment is generated random each time for a fresh look every time.
 
 ### Chopping Trees

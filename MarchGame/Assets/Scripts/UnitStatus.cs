@@ -27,6 +27,16 @@ public class UnitStatus : MonoBehaviour
     private DayNightHandler dayNightHandler;
     private TMPro.TextMeshPro alert;
 
+    public static readonly List<UnitStatus> All = new List<UnitStatus>();
+
+    void OnEnable()
+    {
+        All.Add(this);
+    }
+    void OnDisable()
+    {
+        All.Remove(this);
+    }
     void Awake()
     {
         dayNightHandler = FindFirstObjectByType<DayNightHandler>();

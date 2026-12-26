@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Tilemaps;
-using UnityEngine.EventSystems;
 using NavMeshPlus.Components;
 
 public class TilemapPlacer : MonoBehaviour
@@ -62,6 +61,9 @@ public class TilemapPlacer : MonoBehaviour
     [SerializeField]
     public TileType tileType;
     private AudioSource audioSource;
+    private PlacementPreview preview;
+    private Vector3Int previewCell;
+    private bool hasPreviewCell; // With touch, nothing is shown after building until the next tap
 
     void Start()
     {
@@ -90,86 +92,235 @@ public class TilemapPlacer : MonoBehaviour
     
     void Update()
     {
-        if (isBuilding && previewObject!=null)
+        if (!isBuilding || previewObject == null)
         {
-            Vector3 worldPosition = Camera.main.ScreenToWorldPoint(Input.mousePosition);
-            worldPosition.z = 0;
-            Vector3Int cellPosition = groundTilemap.WorldToCell(worldPosition);
-            Vector3 snappedWorldPosition = groundTilemap.CellToWorld(cellPosition);
-
-            previewObject.transform.position = snappedWorldPosition;
-            if (Input.GetMouseButtonDown(0) && EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
+            return;
+        }
+        if (GameInput.RightPressed)
+        {
+            StopPlacing();
+            return;
+        }
+        Vector3 worldPosition = Camera.main.ScreenToWorldPoint(GameInput.Position);
+        worldPosition.z = 0;
+        Vector3Int cell = groundTilemap.WorldToCell(worldPosition);
+        bool confirmed = GameInput.PlacePressed;
+        if (!GameInput.UsingTouch)
+        {
+            // The preview follows the mouse, so one click is enough
+            previewCell = cell;
+            hasPreviewCell = true;
+        }
+        else if (confirmed)
+        {
+            // The first tap shows the preview, a second one on it builds
+            confirmed = hasPreviewCell && (preview.IsOnConfirmIcon(worldPosition) || PreviewCells(previewCell).Contains(cell));
+            if (!confirmed)
             {
-                return; // The click was meant for a button
-            }
-            switch (tileType)
-            {
-                case TileType.Road:
-                    HandleTileType(cellPosition, TileType.Road, roadTilemap);
-                    break;
-                case TileType.Building:
-                    HandleTileType(cellPosition, TileType.Building, buildingTilemap);
-                    break;
-                case TileType.Dam:
-                    HandleDamPlacement(cellPosition);
-                    break;
-                case TileType.Unit:
-                    HandleUnitPlacement(cellPosition);
-                    break;
-                case TileType.Farm:
-                    HandleFarmPlacement(cellPosition);
-                    break;
-                case TileType.Ground:
-                    HandleGroundPlacement(cellPosition);
-                    break;
-                case TileType.Tree:
-                    HandleTreePlacement(cellPosition);
-                    break;
+                previewCell = cell;
+                hasPreviewCell = true;
             }
         }
-    }
-    void HandleUnitPlacement(Vector3Int cellPosition)
-    {
-        if (Input.GetMouseButtonDown(0) && isOnLand(cellPosition) && marchGameVariables.currentUnits < marchGameVariables.possibleUnits && marchGameVariables.food >= 20) 
+
+        if (confirmed && FindProblem(previewCell) == null)
         {
-            if (isOnLand(cellPosition))
+            Place(previewCell);
+            hasPreviewCell = !GameInput.UsingTouch;
+        }
+        ShowPreview();
+    }
+
+    void ShowPreview()
+    {
+        string problem = hasPreviewCell ? FindProblem(previewCell) : FindCostProblem();
+        if (hasPreviewCell)
+        {
+            previewObject.transform.position = groundTilemap.CellToWorld(previewCell);
+            List<Vector3> centers = new List<Vector3>();
+            foreach (Vector3Int cell in PreviewCells(previewCell))
             {
-                // Place the unit
+                centers.Add(groundTilemap.CellToWorld(cell) + new Vector3(0, 0.5f, 0));
+            }
+            preview.Show(previewObject, centers, problem == null, GameInput.UsingTouch);
+        }
+        else
+        {
+            preview.Hide(previewObject);
+        }
+        preview.SetHint(!GameInput.UsingTouch ? null : problem ?? (hasPreviewCell ? "Tap again to build" : "Tap a place for the next one"));
+    }
+
+    // The tiles that are taken up, the one that was tapped comes first
+    List<Vector3Int> PreviewCells(Vector3Int cell)
+    {
+        List<Vector3Int> cells = new List<Vector3Int> { cell };
+        if (tileType == TileType.Building)
+        {
+            cells.Add(cell + Vector3Int.right);
+            cells.Add(cell + Vector3Int.up);
+            cells.Add(cell + new Vector3Int(1, 1, 0));
+        }
+        else if (tileType == TileType.Farm)
+        {
+            cells.Add(cell + Vector3Int.right);
+            cells.Add(cell + Vector3Int.up);
+            cells.Add(cell + Vector3Int.left);
+            cells.Add(cell + Vector3Int.down);
+        }
+        return cells;
+    }
+
+    // Null if it can be paid
+    string FindCostProblem()
+    {
+        int wood = 0;
+        int food = 0;
+        switch (tileType)
+        {
+            case TileType.Road: wood = 5; break;
+            case TileType.Building: wood = 20; food = 10; break;
+            case TileType.Dam: wood = 50; break;
+            case TileType.Farm: wood = 20; break;
+            case TileType.Unit: food = 20; break;
+            case TileType.Tree: food = treeFoodCost; break;
+        }
+        if (tileType == TileType.Unit && marchGameVariables.currentUnits >= marchGameVariables.possibleUnits)
+        {
+            return "Build a house for more beavers";
+        }
+        if (marchGameVariables.wood < wood)
+        {
+            return "Not enough wood";
+        }
+        return marchGameVariables.food < food ? "Not enough wheat" : null;
+    }
+
+    // Null if it can be built here. Decides both the color of the preview and what a tap does.
+    string FindProblem(Vector3Int cell)
+    {
+        return FindCostProblem() ?? (IsSpotFree(cell) ? null : "Can't build here");
+    }
+
+    // Dams may stand side by side, so only their own tile counts
+    bool HasDam(Vector3Int cell)
+    {
+        foreach (GameObject existing in GameObject.FindGameObjectsWithTag("DamBuilding"))
+        {
+            if (groundTilemap.WorldToCell(existing.transform.position + new Vector3(0, 0.5f, 0)) == cell)
+            {
+                return true;
+            }
+        }
+        return damTilemap.HasTile(cell);
+    }
+
+    bool IsSpotFree(Vector3Int cell)
+    {
+        if (!isOnLand(cell) || (tileType != TileType.Unit && HasDam(cell)))
+        {
+            return false;
+        }
+        switch (tileType)
+        {
+            case TileType.Road:
+                return !roadTilemap.HasTile(cell) && !buildingTilemap.HasTile(cell);
+            case TileType.Building:
+                return PreviewCells(cell).TrueForAll(tile => isOnLand(tile) && !HasDam(tile) && !isCollidingWithOtherBuilding(tile));
+            case TileType.Dam:
+                return !isCollidingWithOtherBuilding(cell);
+            case TileType.Farm:
+                return !isCollidingWithOtherBuilding(cell) && PreviewCells(cell).TrueForAll(tile => !waterTilemap.HasTile(tile) && !roadTilemap.HasTile(tile));
+            case TileType.Unit:
+                return !buildingTilemap.HasTile(cell);
+            case TileType.Tree:
+                return IsTreeSpotFree(cell);
+            default: // Ground replaces a road
+                return roadTilemap.HasTile(cell);
+        }
+    }
+
+    void Place(Vector3Int cell)
+    {
+        Vector3 position = groundTilemap.CellToWorld(cell);
+        switch (tileType)
+        {
+            case TileType.Road:
+                groundTilemap.SetTile(cell, null);
+                decoTileMap.SetTile(cell, null);
+                PlaceRoadTile(cell, roadTilemap);
+                marchGameVariables.wood -= 5;
+                audioSource.PlayOneShot(roadPlacementSound);
+                break;
+            case TileType.Building:
+                foreach (Vector3Int tile in PreviewCells(cell))
+                {
+                    roadTilemap.SetTile(tile, null);
+                    decoTileMap.SetTile(tile, null);
+                }
+                marchGameVariables.wood -= 20;
+                marchGameVariables.food -= 10;
+                audioSource.PlayOneShot(damHousePlacementSound);
+                PlaceBuilding(cell);
+                break;
+            case TileType.Dam:
+                decoTileMap.SetTile(cell, null);
+                roadTilemap.SetTile(cell, null);
+                Instantiate(dam, position, Quaternion.identity);
+                marchGameVariables.wood -= 50;
+                audioSource.PlayOneShot(damHousePlacementSound);
+                break;
+            case TileType.Farm:
+                foreach (Vector3Int tile in PreviewCells(cell))
+                {
+                    decoTileMap.SetTile(tile, null);
+                }
+                Instantiate(farm, position, Quaternion.identity);
+                marchGameVariables.wood -= 20;
+                audioSource.PlayOneShot(farmPlacementSound);
+                break;
+            case TileType.Unit:
                 marchGameVariables.food -= 20;
-                Vector3 snappedWorldPosition = groundTilemap.CellToWorld(cellPosition);
-                Instantiate(Unit, snappedWorldPosition, Quaternion.identity);
-            }
+                Instantiate(Unit, position, Quaternion.identity);
+                break;
+            case TileType.Tree:
+                marchGameVariables.food -= treeFoodCost;
+                PlantTree(cell, 1f); // Paid trees always grow the next day
+                audioSource.PlayOneShot(treePlacementSound);
+                break;
+            case TileType.Ground:
+                roadTilemap.SetTile(cell, null);
+                groundTilemap.SetTile(cell, groundTile);
+                break;
         }
-        else if (Input.GetMouseButtonDown(1)) 
+    }
+    public void StartPlacing(GameObject newPreview, TileType type)
+    {
+        if (preview == null)
         {
-            if (previewObject != null)
-            {
-                previewObject.SetActive(false);
-            }
-            isBuilding = false;
+            preview = gameObject.AddComponent<PlacementPreview>();
+            preview.Initialize(marchGameVariables, FindFirstObjectByType<UIManager>().CreateHint(330f));
         }
+        StopPlacing(); // Hides the previous preview
+        previewObject = newPreview;
+        tileType = type;
+        isBuilding = true;
+        // No finger is over the map yet, so show it in the middle of the screen
+        Vector3 center = Camera.main.transform.position;
+        center.z = 0;
+        previewCell = groundTilemap.WorldToCell(center);
+        hasPreviewCell = true;
+        ShowPreview();
+    }
+    public void StopPlacing()
+    {
+        if (previewObject != null)
+        {
+            preview.Hide(previewObject);
+            preview.SetHint(null);
+        }
+        isBuilding = false;
     }
 
-    void HandleTreePlacement(Vector3Int cellPosition)
-    {
-        if (Input.GetMouseButtonDown(0))
-        {
-            if (marchGameVariables.food >= treeFoodCost && IsTreeSpotFree(cellPosition))
-            {
-                marchGameVariables.food -= treeFoodCost;
-                PlantTree(cellPosition, 1f); // Paid trees always grow the next day
-                audioSource.PlayOneShot(treePlacementSound);
-            }
-        }
-        else if (Input.GetMouseButtonDown(1)) 
-        {
-            if (previewObject != null)
-            {
-                previewObject.SetActive(false);
-            }
-            isBuilding = false;
-        }
-    }
 
 
     void PlantTree(Vector3Int cell, float growChance)
@@ -231,67 +382,6 @@ public class TilemapPlacer : MonoBehaviour
         }
     }
 
-    void HandleGroundPlacement(Vector3Int cellPosition)
-    {
-        if (Input.GetMouseButtonDown(0) && isOnLand(cellPosition)) 
-        {
-            if (isOnLand(cellPosition))
-            {
-                roadTilemap.SetTile(cellPosition, null); 
-                groundTilemap.SetTile(cellPosition, groundTile);
-            }
-        }
-        else if (Input.GetMouseButtonDown(1)) 
-        {
-            if (previewObject != null)
-            {
-                previewObject.SetActive(false);
-            }
-            isBuilding = false;
-        }
-    }
-    void HandleFarmPlacement(Vector3Int position)
-    {
-        if (Input.GetMouseButtonDown(0) && isOnLand(position) && !isCollidingWithOtherBuilding(position) && marchGameVariables.wood >= 20) 
-        {
-            if (isOnLand(position))
-            {
-                // Place the farm
-                
-                Vector3 snappedWorldPosition = groundTilemap.CellToWorld(position);
-                Vector3Int tilePos = groundTilemap.WorldToCell(snappedWorldPosition);
-                Vector3Int tilePosXNeighbor = new Vector3Int(tilePos.x + 1, tilePos.y, 0);
-                Vector3Int tilePosYNeighbor = new Vector3Int(tilePos.x, tilePos.y + 1, 0);
-                Vector3Int tilePosXNegNeighbor = new Vector3Int(tilePos.x - 1, tilePos.y, 0);
-                Vector3Int tilePosYNegNeighbor = new Vector3Int(tilePos.x, tilePos.y - 1, 0);
-
-                if(waterTilemap.HasTile(tilePosXNeighbor) || waterTilemap.HasTile(tilePosYNeighbor) || waterTilemap.HasTile(tilePosXNegNeighbor) || waterTilemap.HasTile(tilePosYNegNeighbor))
-                {
-                    return;
-                }
-                if(roadTilemap.HasTile(tilePos) || roadTilemap.HasTile(tilePosXNeighbor) || roadTilemap.HasTile(tilePosYNeighbor) || roadTilemap.HasTile(tilePosXNegNeighbor) || roadTilemap.HasTile(tilePosYNegNeighbor))
-                {
-                    return;
-                }
-                decoTileMap.SetTile(tilePos, null);
-                decoTileMap.SetTile(tilePosXNeighbor, null);
-                decoTileMap.SetTile(tilePosYNeighbor, null);
-                decoTileMap.SetTile(tilePosXNegNeighbor, null);
-                decoTileMap.SetTile(tilePosYNegNeighbor, null);
-                Instantiate(farm, snappedWorldPosition, Quaternion.identity);
-                marchGameVariables.wood -= 20;
-                audioSource.PlayOneShot(farmPlacementSound);
-            }
-        }
-        else if (Input.GetMouseButtonDown(1)) 
-        {
-            if (previewObject != null)
-            {
-                previewObject.SetActive(false);
-            }
-            isBuilding = false;
-        }
-    }
     public void PlaceDam(Vector3 position)
     {
         Debug.Log("Placing dam at " + position);
@@ -305,84 +395,7 @@ public class TilemapPlacer : MonoBehaviour
             navMeshSurface.BuildNavMesh();
         }
     }
-    void HandleDamPlacement(Vector3Int position)
-    {
-        Vector3Int collidingPosition = new Vector3Int(position.x, position.y, position.z);
-        if (Input.GetMouseButtonDown(0) && isOnLand(position) && !isCollidingWithOtherBuilding(collidingPosition) && !waterTilemap.HasTile(position) && marchGameVariables.wood >=50) // Left mouse button
-        {
-            if (isOnLand(position))
-            {
-
-                Vector3 snappedWorldPosition = groundTilemap.CellToWorld(position);
-                Debug.Log("Placing dam at " + snappedWorldPosition);
-                Vector3Int tilePos = groundTilemap.WorldToCell(snappedWorldPosition);
-                decoTileMap.SetTile(tilePos, null);
-                roadTilemap.SetTile(tilePos, null);
-                Instantiate(dam, snappedWorldPosition, Quaternion.identity);
-                marchGameVariables.wood -= 50;
-                audioSource.PlayOneShot(damHousePlacementSound);
-            }
-        }
-        else if (Input.GetMouseButtonDown(1)) 
-        {
-            if (previewObject != null)
-            {
-                previewObject.SetActive(false);
-            }
-            isBuilding = false;
-        }
-    }
     
-    void HandleTileType(Vector3Int cellPosition, TileType tileType, Tilemap tilemap)
-    {
-        if (Input.GetMouseButtonDown(0) && isOnLand(cellPosition)) 
-        {
-            if(tileType == TileType.Road && marchGameVariables.wood >= 5)
-            {
-                tilemap.SetTile(cellPosition, null);
-                groundTilemap.SetTile(cellPosition, null);
-                decoTileMap.SetTile(cellPosition, null);
-                PlaceRoadTile(cellPosition, tilemap); 
-                marchGameVariables.wood -= 5;
-                audioSource.PlayOneShot(roadPlacementSound);
-            }
-            else if(tileType == TileType.Building && marchGameVariables.wood >= 20 && marchGameVariables.food >= 10)
-            {
-                // Check if we have enough space to place all 4 building tiles
-                if (isOnLand(cellPosition) && 
-                    isOnLand(new Vector3Int(cellPosition.x + 1, cellPosition.y, 0)) &&
-                    isOnLand(new Vector3Int(cellPosition.x, cellPosition.y + 1, 0)) &&
-                    isOnLand(new Vector3Int(cellPosition.x + 1, cellPosition.y + 1, 0))
-                    && !isCollidingWithOtherBuilding(cellPosition) && !isCollidingWithOtherBuilding(new Vector3Int(cellPosition.x + 1, cellPosition.y, 0)) && !isCollidingWithOtherBuilding(new Vector3Int(cellPosition.x, cellPosition.y + 1, 0)) && !isCollidingWithOtherBuilding(new Vector3Int(cellPosition.x + 1, cellPosition.y + 1, 0)))
-                {
-                    for (int xOffset = 0; xOffset <= 1; xOffset++)
-                    {
-                        for (int yOffset = 0; yOffset <= 1; yOffset++)
-                        {
-                            Vector3Int tilePos = new Vector3Int(cellPosition.x + xOffset, cellPosition.y + yOffset, 0);
-                            roadTilemap.SetTile(tilePos, null);
-                            groundTilemap.SetTile(tilePos, null);
-                            decoTileMap.SetTile(tilePos, null);
-                            buildingTilemap.SetTile(tilePos, null);
-                        }
-                    }
-                    marchGameVariables.wood -= 20;
-                    marchGameVariables.food -= 10;
-                    audioSource.PlayOneShot(damHousePlacementSound);
-                    PlaceBuilding(cellPosition);
-                }
-            }
-        }
-
-        if (Input.GetMouseButtonDown(1) )
-        {
-            if(previewObject!=null)
-            {
-                previewObject.SetActive(false);
-            }
-            isBuilding = false;
-        }
-    }
 
     bool isOnLand(Vector3Int cellPosition)
     {
@@ -407,9 +420,6 @@ public class TilemapPlacer : MonoBehaviour
         {
             if (hitCollider.CompareTag("Building")|| hitCollider.CompareTag("FieldFood")|| hitCollider.CompareTag("Tree"))
             {
-                Vector3 worldPosition = groundTilemap.CellToWorld(cellPosition);
-                Debug.Log("Colliding with other building" + hitCollider.name + " at " + hitCollider.transform.position + " and " + overlapPosistion);
-
                 return true;
             }
         }

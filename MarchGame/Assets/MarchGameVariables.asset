@@ -23,4 +23,9 @@ MonoBehaviour:
   woodIcon: {fileID: 654931223, guid: 526a2cb11aa2b3e4a860caf56446589f, type: 3}
   foodIcon: {fileID: -1281487090, guid: bbf15aa795a9e2f4fa4c0a6fcff032a7, type: 3}
   forkIcon: {fileID: 21300000, guid: 5b0c1f7e2d9a4c3f8e6a7d1b2c3e4f50, type: 3}
+  axeIcon: {fileID: 21300000, guid: 6c1d2f8e3e0b4d409f7b8e2c3d4f5061, type: 3}
+  hammerIcon: {fileID: 21300000, guid: 7d2e3f9f4f1c4e51a08c9f3d4e5f6172, type: 3}
+  markerBubble: {fileID: 21300000, guid: 8e3f40a0502d4f62b19da04e5f607283, type: 3}
+  confirmIcon: {fileID: 21300000, guid: 9f4051b1613e4073a2ab15f607182394, type: 3}
+  previewTile: {fileID: 21300000, guid: a05162c2724f4184b3bc260718293a4b, type: 3}
   popupFont: {fileID: 11400000, guid: 1586dbfd273036e4081d661e2e1fd675, type: 2}

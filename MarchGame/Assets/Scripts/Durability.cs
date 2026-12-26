@@ -56,6 +56,40 @@ public class Durability : MonoBehaviour
         }
     }
 
+    // Where icons for this work float: over a field, in the crown of a tree, on the upper part of a building
+    public Vector3 MarkerPosition
+    {
+        get
+        {
+            Vector3 position;
+            if(!isBuilding && !isDam && resourceType == ResourceType.Food)
+            {
+                BoxCollider2D field = workAssignScript.boxCollider2DFarm;
+                position = field.transform.TransformPoint(field.offset) + Vector3.up * 1.7f;
+            }
+            else
+            {
+                GameObject visual = isDam ? damStage1 : isBuilding ? buildingStage1 : gameObject;
+                SpriteRenderer[] sprites = visual.GetComponentsInChildren<SpriteRenderer>();
+                if(sprites.Length == 0)
+                {
+                    position = transform.position + Vector3.up * 2f;
+                }
+                else
+                {
+                    Bounds bounds = sprites[0].bounds;
+                    foreach(SpriteRenderer sprite in sprites)
+                    {
+                        bounds.Encapsulate(sprite.bounds);
+                    }
+                    position = new Vector3(bounds.center.x, bounds.min.y + bounds.size.y * 0.8f, 0f);
+                }
+            }
+            position.z = 0f;
+            return position;
+        }
+    }
+
     void Start()
     {
         currentDurability = maxDurability;
@@ -180,7 +214,7 @@ public class Durability : MonoBehaviour
     // A fork hovers over the field while it is ripe and no unit is on it
     private void UpdateHarvestMarker()
     {
-        bool ready = workAssignScript.activeWalkToPoints.Contains(gameObject);
+        bool ready = !WorkMarkers.Choosing && workAssignScript.activeWalkToPoints.Contains(gameObject);
         if(harvestMarker == null)
         {
             if(!ready)
@@ -197,11 +231,7 @@ public class Durability : MonoBehaviour
         harvestMarker.gameObject.SetActive(ready);
         if(ready)
         {
-            BoxCollider2D field = workAssignScript.boxCollider2DFarm;
-            Vector3 position = field.transform.TransformPoint(field.offset);
-            position.y += 1.7f + 0.15f * Mathf.Sin(Time.time * 3f);
-            position.z = 0f;
-            harvestMarker.transform.position = position;
+            harvestMarker.transform.position = MarkerPosition + Vector3.up * (0.15f * Mathf.Sin(Time.time * 3f));
         }
     }
     private void ShowGain(Sprite icon, int amount)

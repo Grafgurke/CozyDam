@@ -1,3 +1,4 @@
+using System.Collections;
 using UnityEngine;
 using NavMeshPlus.Components;
 using UnityEngine.UI;
@@ -48,6 +49,7 @@ public class UIManager : MonoBehaviour
     [Header("Game Speed")]
     public GameObject speedButton;
     public TMPro.TextMeshProUGUI speedText;
+    public GameObject menuButton;
 
     // The four corner tiles are water from the start
     public int LandTiles => (marchGameVariables.maxX - marchGameVariables.minX + 1) * (marchGameVariables.maxY - marchGameVariables.minY + 1) - 4;
@@ -64,6 +66,17 @@ public class UIManager : MonoBehaviour
         marchGameVariables.possibleUnits = 3;
         marchGameVariables.food = 0;
         marchGameVariables.wood = 0;
+
+        ShowSpeedButton(true);
+        if(Application.isMobilePlatform)
+        {
+            Application.targetFrameRate = 60; // Phones default to 30
+            Screen.sleepTimeout = SleepTimeout.NeverSleep;
+        }
+        if(!menuScene && GameInput.UsingTouch)
+        {
+            StartCoroutine(ShowTouchHint());
+        }
     }
     void Update()
     {
@@ -85,7 +98,9 @@ public class UIManager : MonoBehaviour
         {
             return;
         }
-        if(Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame && !menuScene)
+        // The back button of Android counts as escape
+        Keyboard keyboard = Keyboard.current;
+        if(keyboard != null && keyboard.escapeKey.wasPressedThisFrame && !menuScene)
         {
             if(buildOptions.activeSelf)
             {
@@ -107,23 +122,23 @@ public class UIManager : MonoBehaviour
         {
             return;
         }
-        if(buildMenuOpen || settingsOpen)
+        if(buildMenuOpen || settingsOpen || keyboard == null)
         {
             return;
         }
-        if(Input.GetKeyDown(KeyCode.Alpha1))
+        if(keyboard.digit1Key.wasPressedThisFrame)
         {
             SetGameSpeed(1);
         }
-        if(Input.GetKeyDown(KeyCode.Alpha2))
+        if(keyboard.digit2Key.wasPressedThisFrame)
         {
             SetGameSpeed(2);
         }
-        if(Input.GetKeyDown(KeyCode.Alpha3))
+        if(keyboard.digit3Key.wasPressedThisFrame)
         {
             SetGameSpeed(3);
         }
-        if(Input.GetKeyDown(KeyCode.Space))
+        if(keyboard.spaceKey.wasPressedThisFrame)
         {
             paused = !paused;
             UpdateTimeScale();
@@ -143,6 +158,35 @@ public class UIManager : MonoBehaviour
         {
             speedButton.SetActive(show);
         }
+        ShowMenuButton(show);
+    }
+    // Replaces the escape key on phones
+    private void ShowMenuButton(bool show)
+    {
+        if(menuButton != null)
+        {
+            menuButton.SetActive(show && GameInput.UsingTouch);
+        }
+    }
+    private IEnumerator ShowTouchHint()
+    {
+        TMPro.TextMeshProUGUI hint = CreateHint(-330f);
+        hint.text = "Drag: move the map\nTap a beaver to select it\nThen tap an icon to start working";
+        // Building has its own hint and buttons in this place
+        float end = Time.unscaledTime + 12f;
+        while(Time.unscaledTime < end && !unitSelection.isBuildingUnit)
+        {
+            yield return null;
+        }
+        Destroy(hint.gameObject);
+    }
+    public TMPro.TextMeshProUGUI CreateHint(float height)
+    {
+        TMPro.TextMeshProUGUI hint = Instantiate(endText, endScreen.transform.parent);
+        hint.fontSize *= 0.6f;
+        hint.raycastTarget = false;
+        hint.rectTransform.anchoredPosition = new Vector2(0f, height);
+        return hint;
     }
     // Called by the speed button
     public void ToggleGameSpeed()
@@ -188,6 +232,7 @@ public class UIManager : MonoBehaviour
     {
         unitSelection.isBuildingUnit = true;
         closeBuildMenuButton.SetActive(true);
+        ShowMenuButton(false);
         openBuildMenuButton.SetActive(false);
         buildOptions.SetActive(true);
         audioSource.PlayOneShot(buildButtonSound);
@@ -199,16 +244,13 @@ public class UIManager : MonoBehaviour
     }
     public void CloseBuildMenu()
     {
-        tilemapPlacer.isBuilding = false;
+        tilemapPlacer.StopPlacing();
+        ShowMenuButton(true);
         unitSelection.isBuildingUnit = false;
         closeBuildMenuButton.SetActive(false);
         openBuildMenuButton.SetActive(true);
-        roadPreviewObject.SetActive(false);
-        damPreviewObject.SetActive(false);
-        TreePreviewObject.SetActive(false);
         buildOptions.SetActive(false);
         navMeshSurface.BuildNavMeshAsync();
-        farmPreviewObject.SetActive(false);
         audioSource.PlayOneShot(buildButtonSound);
         buildMenuOpen = false;
         UpdateTimeScale();
@@ -223,10 +265,7 @@ public class UIManager : MonoBehaviour
             return;
         }
         audioSource.PlayOneShot(selectButtonSound);
-        tilemapPlacer.isBuilding = true;
-        roadPreviewObject.SetActive(true);
-        tilemapPlacer.previewObject = roadPreviewObject;
-        tilemapPlacer.tileType = TilemapPlacer.TileType.Road;
+        tilemapPlacer.StartPlacing(roadPreviewObject, TilemapPlacer.TileType.Road);
     }
     public void BuildDam()
     {
@@ -239,10 +278,7 @@ public class UIManager : MonoBehaviour
         else
         {
             audioSource.PlayOneShot(selectButtonSound);
-            tilemapPlacer.isBuilding = true;
-            damPreviewObject.SetActive(true);
-            tilemapPlacer.previewObject = damPreviewObject;
-            tilemapPlacer.tileType = TilemapPlacer.TileType.Dam;
+            tilemapPlacer.StartPlacing(damPreviewObject, TilemapPlacer.TileType.Dam);
         }
 
     }
@@ -258,10 +294,7 @@ public class UIManager : MonoBehaviour
         else
         {
             audioSource.PlayOneShot(selectButtonSound);
-            tilemapPlacer.isBuilding = true;
-            buildingPreviewObject.SetActive(true);
-            tilemapPlacer.previewObject = buildingPreviewObject;
-            tilemapPlacer.tileType = TilemapPlacer.TileType.Building;
+            tilemapPlacer.StartPlacing(buildingPreviewObject, TilemapPlacer.TileType.Building);
         }
     }
     public void BuildUnit()
@@ -275,10 +308,7 @@ public class UIManager : MonoBehaviour
         else if(marchGameVariables.food >= 0 && marchGameVariables.currentUnits < marchGameVariables.possibleUnits)
         {
             audioSource.PlayOneShot(selectButtonSound);
-            tilemapPlacer.isBuilding = true;
-            unitPreviewObject.SetActive(true);
-            tilemapPlacer.previewObject = unitPreviewObject;
-            tilemapPlacer.tileType = TilemapPlacer.TileType.Unit;
+            tilemapPlacer.StartPlacing(unitPreviewObject, TilemapPlacer.TileType.Unit);
         }
     }
     public void BuildFarm()
@@ -292,19 +322,13 @@ public class UIManager : MonoBehaviour
         else
         {
             audioSource.PlayOneShot(selectButtonSound);
-            tilemapPlacer.isBuilding = true;
-            farmPreviewObject.SetActive(true);
-            tilemapPlacer.previewObject = farmPreviewObject;
-            tilemapPlacer.tileType = TilemapPlacer.TileType.Farm;
+            tilemapPlacer.StartPlacing(farmPreviewObject, TilemapPlacer.TileType.Farm);
         }
     }
     public void BuildGround()
     {
         audioSource.PlayOneShot(selectButtonSound);
-        tilemapPlacer.isBuilding = true;
-        groundPreviewObject.SetActive(true);
-        tilemapPlacer.previewObject = groundPreviewObject;
-        tilemapPlacer.tileType = TilemapPlacer.TileType.Ground;
+        tilemapPlacer.StartPlacing(groundPreviewObject, TilemapPlacer.TileType.Ground);
     }
     public void BuildTree()
     {
@@ -315,10 +339,7 @@ public class UIManager : MonoBehaviour
             return;
         }
         audioSource.PlayOneShot(selectButtonSound);
-        tilemapPlacer.isBuilding = true;
-        TreePreviewObject.SetActive(true);
-        tilemapPlacer.previewObject = TreePreviewObject;
-        tilemapPlacer.tileType = TilemapPlacer.TileType.Tree;
+        tilemapPlacer.StartPlacing(TreePreviewObject, TilemapPlacer.TileType.Tree);
     }
     public void ExitGame()
     {

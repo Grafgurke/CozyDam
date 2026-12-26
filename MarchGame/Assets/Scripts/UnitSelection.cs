@@ -1,6 +1,5 @@
 using UnityEngine;
 using System.Collections.Generic;
-using UnityEngine.EventSystems;
 
 public class UnitSelection : MonoBehaviour
 {
@@ -16,6 +15,40 @@ public class UnitSelection : MonoBehaviour
     public Texture2D cursorTextureFarm;
     public RectTransform selectionBox;
     public bool inMenu = false;
+    [Header("Touch")]
+    public GameObject selectButton;
+    public TMPro.TextMeshProUGUI selectText;
+    private WorkMarkers workMarkers;
+
+    void Start()
+    {
+        workMarkers = gameObject.AddComponent<WorkMarkers>();
+        workMarkers.Initialize(FindFirstObjectByType<UIManager>().marchGameVariables);
+        GameInput.DragSelects = false;
+    }
+
+    // After all orders of this frame
+    void LateUpdate()
+    {
+        bool playing = GameInput.UsingTouch && !isBuildingUnit && !inMenu;
+        if(!playing)
+        {
+            GameInput.DragSelects = false;
+        }
+        workMarkers.Refresh(playing && selectedUnits.Count > 0);
+        if(selectButton != null) // The main menu has none
+        {
+            selectButton.SetActive(playing);
+            selectText.text = GameInput.DragSelects ? "Cancel" : selectedUnits.Count > 0 ? "Deselect" : "Select";
+        }
+    }
+
+    // Called by the select button: the next drag draws a box around beavers
+    public void ToggleSelectMode()
+    {
+        GameInput.DragSelects = !GameInput.DragSelects && selectedUnits.Count == 0;
+        ClearSelection();
+    }
 
     void Update()
     {
@@ -28,44 +61,58 @@ public class UnitSelection : MonoBehaviour
             }
             return;
         }
-        bool pointerOverUI = EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
-
-        // Left mouse button selects units
-        if (Input.GetMouseButtonDown(0) && !pointerOverUI)
-        {
-            foreach (GameObject unit in selectedUnits)
-            {
-                unit.GetComponent<UnitStatus>().SetSelected(false);
-            }
-            selectedUnits.Clear();
-            startMousePos = Camera.main.ScreenToWorldPoint(Input.mousePosition);
-            _startMousePos = Input.mousePosition;
-            isSelecting = true;
-            selectionBox.gameObject.SetActive(true);
-        }
-
-        if (Input.GetMouseButton(0) && isSelecting)
-        {
-            currentMousePos = Camera.main.ScreenToWorldPoint(Input.mousePosition);
-            _currentMousePos = Input.mousePosition;
-            UpdateSelectionBox();
-        }
-
-        if (Input.GetMouseButtonUp(0) && isSelecting)
+        if(GameInput.PressCancelled)
         {
             isSelecting = false;
             selectionBox.gameObject.SetActive(false);
-            SelectUnits();
+        }
+
+        // Left mouse button selects units, a finger only in select mode
+        if (GameInput.PressStarted && !GameInput.PressOnUI)
+        {
+            if(!GameInput.UsingTouch)
+            {
+                ClearSelection();
+            }
+            startMousePos = Camera.main.ScreenToWorldPoint(GameInput.Position);
+            _startMousePos = GameInput.Position;
+            isSelecting = true;
+        }
+
+        if (isSelecting && (GameInput.Pressed || GameInput.PressEnded))
+        {
+            currentMousePos = Camera.main.ScreenToWorldPoint(GameInput.Position);
+            _currentMousePos = GameInput.Position;
+            UpdateSelectionBox();
+            // A finger that hardly moved is a tap
+            selectionBox.gameObject.SetActive(!GameInput.UsingTouch || (GameInput.IsDrag && GameInput.DragSelects));
+        }
+
+        if (GameInput.PressEnded && isSelecting)
+        {
+            isSelecting = false;
+            selectionBox.gameObject.SetActive(false);
+            if(GameInput.UsingTouch && !GameInput.IsDrag)
+            {
+                Tap(currentMousePos);
+            }
+            else if(!GameInput.UsingTouch || GameInput.DragSelects)
+            {
+                ClearSelection();
+                SelectUnits();
+                GameInput.DragSelects = GameInput.DragSelects && selectedUnits.Count == 0; // Try again after a miss
+            }
+        }
+
+        if(GameInput.UsingTouch)
+        {
+            return; // No mouse cursor and no right button
         }
 
         //color mouse cursor when hovering over wood resource
 
-        RaycastHit2D hit = Physics2D.Raycast(
-        Camera.main.ScreenToWorldPoint(Input.mousePosition), 
-        Vector2.zero,
-        Mathf.Infinity,
-        LayerMask.GetMask("UI")
-        );
+        Vector2 mousePosition = Camera.main.ScreenToWorldPoint(GameInput.Position);
+        RaycastHit2D hit = FindWork(mousePosition);
         if(selectedUnits.Count > 0)
         {
             switch (hit.collider)
@@ -110,34 +157,98 @@ public class UnitSelection : MonoBehaviour
         {
             Cursor.SetCursor(null, Vector2.zero, CursorMode.Auto);
         }
-        
-
-
 
         // Right mouse button gives orders
-        if (Input.GetMouseButtonDown(1) && !pointerOverUI && selectedUnits.Count > 0)
+        if (GameInput.RightPressed && !GameInput.IsOverUI(GameInput.Position) && selectedUnits.Count > 0)
         {
-            Vector3 worldClickPosition = Camera.main.ScreenToWorldPoint(Input.mousePosition);
-            worldClickPosition.z = 0; // Ensure correct 2D positioning
+            GiveOrder(mousePosition, hit);
+        }
+    }
 
-            //TO DO show different mouse cursor when hovering over wood resource
-           // RaycastHit2D hit = Physics2D.Raycast(worldClickPosition, Vector2.zero);
+    // Trees, farms and unfinished buildings
+    RaycastHit2D FindWork(Vector2 worldPosition)
+    {
+        return Physics2D.Raycast(worldPosition, Vector2.zero, Mathf.Infinity, LayerMask.GetMask("UI"));
+    }
 
-            if (hit.collider != null && hit.collider.CompareTag("Tree"))
+    void GiveOrder(Vector2 worldPosition, RaycastHit2D hit)
+    {
+        if (hit.collider != null && hit.collider.CompareTag("Tree"))
+        {
+            GameObject clickedTree = hit.collider.gameObject;
+            SendSelectedToWork(clickedTree.GetComponent<Durability>().workAssignScript, clickedTree);
+        }
+        else if(hit.collider != null && (hit.collider.CompareTag("Building") || hit.collider.CompareTag("FoodResource") || hit.collider.CompareTag("DamBuilding")))
+        {
+            WorkAssignScript workAssign = hit.collider.GetComponent<WorkAssignScript>();
+            SendSelectedToWork(workAssign, workAssign.WalkToPoints[0]);
+        }
+        else
+        {
+            MoveUnitsTo(worldPosition);
+        }
+    }
+
+    // Tap an icon to start that work, a beaver to add or remove it, or anything else to give an order
+    void Tap(Vector2 worldPosition)
+    {
+        GameObject slot = workMarkers.FindSlot(worldPosition);
+        if(slot != null && selectedUnits.Count > 0)
+        {
+            SendSelectedToWork(slot.GetComponent<Durability>().workAssignScript, slot);
+            return;
+        }
+        RaycastHit2D hit = FindWork(worldPosition);
+        GameObject unit = null;
+        if(selectedUnits.Count == 0)
+        {
+            // Nothing to order around yet, so a near miss is fine
+            float unitsPerPixel = 2f * Camera.main.orthographicSize / Screen.height;
+            unit = FindUnit(worldPosition, Mathf.Max(0.5f, Screen.dpi * 0.15f * unitsPerPixel));
+        }
+        else if(hit.collider == null || hit.collider.CompareTag("WoodCutter"))
+        {
+            unit = FindUnit(worldPosition, 0.05f);
+        }
+
+        if(unit != null)
+        {
+            bool select = !selectedUnits.Remove(unit);
+            unit.GetComponent<UnitStatus>().SetSelected(select);
+            if(select)
             {
-                GameObject clickedTree = hit.collider.gameObject;
-                SendSelectedToWork(clickedTree.GetComponent<Durability>().workAssignScript, clickedTree);
-            }
-            else if(hit.collider != null && (hit.collider.CompareTag("Building") || hit.collider.CompareTag("FoodResource") || hit.collider.CompareTag("DamBuilding")))
-            {
-                WorkAssignScript workAssign = hit.collider.GetComponent<WorkAssignScript>();
-                SendSelectedToWork(workAssign, workAssign.WalkToPoints[0]);
-            }
-            else
-            {
-                MoveUnitsTo(worldClickPosition);
+                selectedUnits.Add(unit);
             }
         }
+        else if(selectedUnits.Count > 0)
+        {
+            GiveOrder(worldPosition, hit);
+        }
+    }
+
+    GameObject FindUnit(Vector2 worldPosition, float radius)
+    {
+        GameObject closest = null;
+        float closestDistance = float.MaxValue;
+        foreach (Collider2D collider in Physics2D.OverlapCircleAll(worldPosition, radius))
+        {
+            float distance = Vector2.Distance(collider.bounds.center, worldPosition);
+            if (collider.CompareTag("WoodCutter") && distance < closestDistance)
+            {
+                closest = collider.gameObject;
+                closestDistance = distance;
+            }
+        }
+        return closest;
+    }
+
+    void ClearSelection()
+    {
+        foreach (GameObject unit in selectedUnits)
+        {
+            unit.GetComponent<UnitStatus>().SetSelected(false);
+        }
+        selectedUnits.Clear();
     }
 
     // Every unit gets its own spot around the target, so the group doesn't fight over one point
@@ -223,6 +334,6 @@ public class UnitSelection : MonoBehaviour
         );
         
         selectionBox.localPosition = localPos;
-        selectionBox.sizeDelta = size;
+        selectionBox.sizeDelta = size / selectionBox.parent.lossyScale.x; // The canvas is scaled to the screen
     }
 }
